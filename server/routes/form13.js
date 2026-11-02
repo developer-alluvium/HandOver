@@ -109,6 +109,38 @@ router.post("/hashkey", async (req, res) => {
   }
 });
 
+// Helper to parse chaValidTo in any format (DD-MM-YYYY or YYYY-MM-DD)
+const parseValidToDate = (dateStr) => {
+  if (!dateStr) return null;
+  const clean = String(dateStr).trim();
+  if (!clean) return null;
+
+  const dmyMatch = clean.match(/^(\d{2})[-/.](\d{2})[-/.](\d{4})(?:\s+(\d{2}):(\d{2}):(\d{2}))?/);
+  if (dmyMatch) {
+    const day = parseInt(dmyMatch[1], 10);
+    const month = parseInt(dmyMatch[2], 10) - 1;
+    const year = parseInt(dmyMatch[3], 10);
+    const hours = dmyMatch[4] !== undefined ? parseInt(dmyMatch[4], 10) : 23;
+    const minutes = dmyMatch[5] !== undefined ? parseInt(dmyMatch[5], 10) : 59;
+    const seconds = dmyMatch[6] !== undefined ? parseInt(dmyMatch[6], 10) : 59;
+    return new Date(year, month, day, hours, minutes, seconds);
+  }
+
+  const ymdMatch = clean.match(/^(\d{4})[-/.](\d{2})[-/.](\d{2})(?:\s+(\d{2}):(\d{2}):(\d{2}))?/);
+  if (ymdMatch) {
+    const year = parseInt(ymdMatch[1], 10);
+    const month = parseInt(ymdMatch[2], 10) - 1;
+    const day = parseInt(ymdMatch[3], 10);
+    const hours = ymdMatch[4] !== undefined ? parseInt(ymdMatch[4], 10) : 23;
+    const minutes = ymdMatch[5] !== undefined ? parseInt(ymdMatch[5], 10) : 59;
+    const seconds = ymdMatch[6] !== undefined ? parseInt(ymdMatch[6], 10) : 59;
+    return new Date(year, month, day, hours, minutes, seconds);
+  }
+
+  const d = new Date(clean.replace(' ', 'T'));
+  return isNaN(d.getTime()) ? null : d;
+};
+
 // Vessel Master API - Calls actual ODeX API
 router.post("/vessel-master", async (req, res) => {
   try {
@@ -139,9 +171,22 @@ router.post("/vessel-master", async (req, res) => {
       vesselRequest
     );
 
+    const list = Array.isArray(odexResponse) ? odexResponse : (Array.isArray(odexResponse?.data) ? odexResponse.data : []);
+
+    // Filter out vessels where today's date is past chaValidTo
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+
+    const validVessels = list.filter((v) => {
+      if (!v.chaValidTo) return true;
+      const vDate = parseValidToDate(v.chaValidTo);
+      if (!vDate) return true;
+      return vDate >= todayStart;
+    });
+
     res.json({
       success: true,
-      data: odexResponse || [],
+      data: validVessels,
     });
   } catch (error) {
     console.error("Vessel Master API Error:", error.message);

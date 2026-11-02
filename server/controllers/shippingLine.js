@@ -3118,6 +3118,7 @@ export const SHIPPING_LINES = [
     { label: "BLUEMARLIN CONTAINER LINE PVT LTD", value: "BLMR" },
     { label: "Ceekay shipping  seabridge", value: "CEES" },
     { label: "Hyundai  Seabridge", value: "HDMS" },
+    { label: "Hyundai Seabridge", value: "HDMS" },
     { label: "LMT ORCHID", value: "LMTO" },
     { label: "AVANA LOGISTEK LTD", value: "AVAN" },
     { label: "Seastar", value: "SEAS" },

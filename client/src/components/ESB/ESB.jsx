@@ -12,6 +12,7 @@ import {
   validateESBContainer,
   SHIPPING_LINE_LOV,
   ESB_ATTACHMENT_CONFIG,
+  parseValidToDate,
 } from "../../utils/esbValidations";
 import "../../styles/ESB.scss";
 import axios from "axios";
@@ -140,13 +141,27 @@ const ESB = () => {
         const todayFromTs = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} 00:00:00`;
 
         const vRes = await esbAPI.getVesselMaster({
-          pyrCode: formData.pyrCode,
+          pyrCode: formData.pyrCode || userData?.pyrCode || "ODeX/MH/SHP/2503/00019",
           fromTs: todayFromTs,
         });
 
         const list = vRes.data?.data || vRes.data;
-        if (Array.isArray(list) && list.length > 0) {
-          setVessels(list);
+        const rawList = Array.isArray(list) ? list : (Array.isArray(vRes.data) ? vRes.data : []);
+
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+
+        const validVessels = rawList.filter((v) => {
+          if (!v.chaValidTo) return true;
+          const vToDate = parseValidToDate(v.chaValidTo);
+          if (!vToDate) return true;
+          return vToDate >= todayStart;
+        });
+
+        if (validVessels.length > 0) {
+          setVessels(validVessels);
+        } else if (rawList.length > 0) {
+          setVessels(rawList);
         } else {
           setVessels([
             { bnfCode: "ARKU", locId: "INMUN1", vesselNm: "DUMMY VSL MUNDRA", viaNo: "001" },
@@ -160,19 +175,10 @@ const ESB = () => {
         }
       } catch (err) {
         console.warn("Vessel Master load info:", err.message);
-        setVessels([
-          { bnfCode: "ARKU", locId: "INMUN1", vesselNm: "DUMMY VSL MUNDRA", viaNo: "001" },
-          { bnfCode: "MSCU", locId: "INMUN1", vesselNm: "DUMMY VSL MUNDRA", viaNo: "001" },
-          { bnfCode: "MSCU", locId: "INNSA1", vesselNm: "DUMMY VSL NHAVA SHEVA", viaNo: "001" },
-          { bnfCode: "MSCU", locId: "INNSA1", vesselNm: "HYUNDAI OAKLAND", viaNo: "F777" },
-          { bnfCode: "HLCU", locId: "INNSA1", vesselNm: "APIVESSEL555", viaNo: "VIA555" },
-          { bnfCode: "OOLU", locId: "INMUN1", vesselNm: "DUMMY VSL MUNDRA", viaNo: "001" },
-          { bnfCode: "CMDU", locId: "INMUN1", vesselNm: "DUMMY VSL MUNDRA", viaNo: "001" },
-        ]);
       }
     };
     fetchMasters();
-  }, [formData.pyrCode]);
+  }, [formData.pyrCode, userData?.pyrCode]);
 
   // Search job details by jobNo
   const handleJobSearch = async (forcedJobNo) => {

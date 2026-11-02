@@ -12,6 +12,7 @@ export const SHIPPING_LINE_LOV = [
   { value: "HLCU", label: "HLCU - Hapag-Lloyd" },
   { value: "MSCU", label: "MSCU - Mediterranean Shipping Company (MSC)" },
   { value: "HDMU", label: "HDMU - Hyundai Merchant Marine (HMM)" },
+  { value: "HDMS", label: "HDMS - Hyundai Seabridge" },
   { value: "ONEY", label: "ONEY - Ocean Network Express (ONE)" },
   { value: "COSU", label: "COSU - COSCO Shipping Lines" },
   { value: "OOLU", label: "OOLU - Orient Overseas Container Line (OOCL)" },
@@ -293,4 +294,37 @@ export const validateESBContainer = (cnt, index) => {
   if (agentErr) errors.cntnrAgentCode = agentErr;
 
   return errors;
+};
+
+export const parseValidToDate = (dateStr) => {
+  if (!dateStr) return null;
+  const clean = String(dateStr).trim();
+  if (!clean) return null;
+
+  // 1. DD-MM-YYYY or DD/MM/YYYY with optional time
+  const dmyMatch = clean.match(/^(\d{2})[-/.](\d{2})[-/.](\d{4})(?:\s+(\d{2}):(\d{2}):(\d{2}))?/);
+  if (dmyMatch) {
+    const day = parseInt(dmyMatch[1], 10);
+    const month = parseInt(dmyMatch[2], 10) - 1;
+    const year = parseInt(dmyMatch[3], 10);
+    const hours = dmyMatch[4] !== undefined ? parseInt(dmyMatch[4], 10) : 23;
+    const minutes = dmyMatch[5] !== undefined ? parseInt(dmyMatch[5], 10) : 59;
+    const seconds = dmyMatch[6] !== undefined ? parseInt(dmyMatch[6], 10) : 59;
+    return new Date(year, month, day, hours, minutes, seconds);
+  }
+
+  // 2. YYYY-MM-DD or YYYY/MM/DD with optional time
+  const ymdMatch = clean.match(/^(\d{4})[-/.](\d{2})[-/.](\d{2})(?:\s+(\d{2}):(\d{2}):(\d{2}))?/);
+  if (ymdMatch) {
+    const year = parseInt(ymdMatch[1], 10);
+    const month = parseInt(ymdMatch[2], 10) - 1;
+    const day = parseInt(ymdMatch[3], 10);
+    const hours = ymdMatch[4] !== undefined ? parseInt(ymdMatch[4], 10) : 23;
+    const minutes = ymdMatch[5] !== undefined ? parseInt(ymdMatch[5], 10) : 59;
+    const seconds = ymdMatch[6] !== undefined ? parseInt(ymdMatch[6], 10) : 59;
+    return new Date(year, month, day, hours, minutes, seconds);
+  }
+
+  const d = new Date(clean.replace(' ', 'T'));
+  return isNaN(d.getTime()) ? null : d;
 };

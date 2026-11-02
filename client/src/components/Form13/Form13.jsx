@@ -44,7 +44,8 @@ import {
   digitsOnlyPattern,
   datePattern,
   getFieldLabel,
-  getRequiredAttachments as fetchRequiredAttachments
+  getRequiredAttachments as fetchRequiredAttachments,
+  parseValidToDate
 } from "../../utils/form13Validations";
 import "../../styles/Form13.scss";
 
@@ -1008,13 +1009,18 @@ const Form13 = () => {
 
       const vesselResponse = await form13API.getVesselMaster(vesselRequest);
 
+      const rawVessels = Array.isArray(vesselResponse.data)
+        ? vesselResponse.data
+        : (Array.isArray(vesselResponse.data?.data) ? vesselResponse.data.data : []);
+
       // Filter out past vessels (chaValidTo < today midnight)
       const todayStart = new Date(now);
       todayStart.setHours(0, 0, 0, 0);
 
-      const vesselsData = (vesselResponse.data || []).filter(v => {
+      const vesselsData = rawVessels.filter(v => {
         if (!v.chaValidTo) return true;
-        const vToDate = new Date(v.chaValidTo.replace(' ', 'T'));
+        const vToDate = parseValidToDate(v.chaValidTo);
+        if (!vToDate) return true;
         return vToDate >= todayStart;
       });
 

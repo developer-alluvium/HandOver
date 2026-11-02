@@ -234,15 +234,60 @@ let esbVesselCache = {
 };
 const VESSEL_CACHE_TTL_MS = 60 * 60 * 1000; // 1 Hour
 
-const fetchVesselsFromOdex = async () => {
+// Helper to parse chaValidTo in any format (DD-MM-YYYY or YYYY-MM-DD)
+const parseValidToDate = (dateStr) => {
+  if (!dateStr) return null;
+  const clean = String(dateStr).trim();
+  if (!clean) return null;
+
+  const dmyMatch = clean.match(/^(\d{2})[-/.](\d{2})[-/.](\d{4})(?:\s+(\d{2}):(\d{2}):(\d{2}))?/);
+  if (dmyMatch) {
+    const day = parseInt(dmyMatch[1], 10);
+    const month = parseInt(dmyMatch[2], 10) - 1;
+    const year = parseInt(dmyMatch[3], 10);
+    const hours = dmyMatch[4] !== undefined ? parseInt(dmyMatch[4], 10) : 23;
+    const minutes = dmyMatch[5] !== undefined ? parseInt(dmyMatch[5], 10) : 59;
+    const seconds = dmyMatch[6] !== undefined ? parseInt(dmyMatch[6], 10) : 59;
+    return new Date(year, month, day, hours, minutes, seconds);
+  }
+
+  const ymdMatch = clean.match(/^(\d{4})[-/.](\d{2})[-/.](\d{2})(?:\s+(\d{2}):(\d{2}):(\d{2}))?/);
+  if (ymdMatch) {
+    const year = parseInt(ymdMatch[1], 10);
+    const month = parseInt(ymdMatch[2], 10) - 1;
+    const day = parseInt(ymdMatch[3], 10);
+    const hours = ymdMatch[4] !== undefined ? parseInt(ymdMatch[4], 10) : 23;
+    const minutes = ymdMatch[5] !== undefined ? parseInt(ymdMatch[5], 10) : 59;
+    const seconds = ymdMatch[6] !== undefined ? parseInt(ymdMatch[6], 10) : 59;
+    return new Date(year, month, day, hours, minutes, seconds);
+  }
+
+  const d = new Date(clean.replace(' ', 'T'));
+  return isNaN(d.getTime()) ? null : d;
+};
+
+const filterFutureVessels = (vesselsList) => {
+  if (!Array.isArray(vesselsList)) return [];
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+
+  return vesselsList.filter((v) => {
+    if (!v.chaValidTo) return true;
+    const vDate = parseValidToDate(v.chaValidTo);
+    if (!vDate) return true;
+    return vDate >= todayStart;
+  });
+};
+
+const fetchVesselsFromOdex = async (customPyrCode, customFromTs) => {
   if (esbVesselCache.isFetching) {
     return esbVesselCache.data.length > 0 ? esbVesselCache.data : FALLBACK_VESSELS;
   }
   esbVesselCache.isFetching = true;
 
   try {
-    const pyrCode = config.odex?.pyrCode || "ODeX/IN/SHP/2511/00001";
-    const fromTs = "2026-01-01 00:00:00";
+    const pyrCode = customPyrCode || config.odex?.pyrCode || "ODeX/MH/SHP/2503/00019";
+    const fromTs = customFromTs || "2026-01-01 00:00:00";
     const hashKey = config.odex?.hashKey || getHashKey();
 
     const vesselRequest = {
@@ -252,15 +297,28 @@ const fetchVesselsFromOdex = async () => {
     };
 
     console.log("[e-SB] Fetching vessel master list from ODeX...");
-    const odexResponse = await callOdexAPI(
-      ODEX_CONFIG.endpoints.vesselMaster,
-      vesselRequest,
-      {},
-      55000 // 55s timeout for large payload
-    );
+    let odexResponse;
+    try {
+      odexResponse = await callOdexAPI(
+        ODEX_CONFIG.endpoints.vesselMaster,
+        vesselRequest,
+        {},
+        55000 // 55s timeout for large payload
+      );
+    } catch (apiErr) {
+      console.warn("[e-SB] Primary getSbVesselMst error, attempting getForm13VesselInfo fallback:", apiErr.message);
+      odexResponse = await callOdexAPI(
+        "/RS/iForm13Service/json/getForm13VesselInfo",
+        vesselRequest,
+        {},
+        55000
+      );
+    }
 
-    if (Array.isArray(odexResponse) && odexResponse.length > 0) {
-      const validVessels = odexResponse.filter((v) => v.vesselNm && v.vesselNm.trim());
+    const list = Array.isArray(odexResponse) ? odexResponse : (Array.isArray(odexResponse?.data) ? odexResponse.data : []);
+
+    if (list.length > 0) {
+      const validVessels = list.filter((v) => v.vesselNm && v.vesselNm.trim());
       if (validVessels.length > 0) {
         esbVesselCache.data = validVessels;
         esbVesselCache.lastFetched = Date.now();
@@ -305,10 +363,12 @@ router.post("/hashkey", async (req, res) => {
   }
 });
 
-// Vessel Master API with immediate cache serving
+// Vessel Master API with immediate cache serving & future filtering
 router.post("/vessel-master", async (req, res) => {
   try {
     const now = Date.now();
+    const reqPyrCode = req.body?.pyrCode;
+    const reqFromTs = req.body?.fromTs;
 
     // 1. If cache has items, serve immediately (<5ms)
     if (esbVesselCache.data && esbVesselCache.data.length > 0) {
@@ -316,24 +376,29 @@ router.post("/vessel-master", async (req, res) => {
       if (!isFresh && !esbVesselCache.isFetching) {
         refreshVesselCacheInBackground();
       }
+      const filtered = filterFutureVessels(esbVesselCache.data);
       return res.json({
         success: true,
-        data: esbVesselCache.data,
+        data: filtered.length > 0 ? filtered : esbVesselCache.data,
         cached: true,
       });
     }
 
     // 2. Cache is empty - fetch from ODeX
-    const data = await fetchVesselsFromOdex();
+    const data = await fetchVesselsFromOdex(reqPyrCode, reqFromTs);
+    const filtered = filterFutureVessels(data);
+
     res.json({
       success: true,
-      data: data || FALLBACK_VESSELS,
+      data: filtered.length > 0 ? filtered : (data || FALLBACK_VESSELS),
     });
   } catch (error) {
     console.error("e-SB Vessel Master API Error:", error.message);
+    const fallbackList = esbVesselCache.data.length > 0 ? esbVesselCache.data : FALLBACK_VESSELS;
+    const filtered = filterFutureVessels(fallbackList);
     res.json({
       success: true,
-      data: esbVesselCache.data.length > 0 ? esbVesselCache.data : FALLBACK_VESSELS,
+      data: filtered.length > 0 ? filtered : fallbackList,
       fallback: true,
     });
   }

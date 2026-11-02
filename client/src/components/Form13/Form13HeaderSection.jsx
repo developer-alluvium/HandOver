@@ -12,7 +12,7 @@ import {
 } from "@mui/material";
 import { masterData, getCFSCodes } from "../../data/masterData";
 import { getCFSCodesForLocation } from "../../data/cfsMasterData";
-import { isFieldRequired, isFieldVisible } from "../../utils/form13Validations";
+import { isFieldRequired, isFieldVisible, parseValidToDate } from "../../utils/form13Validations";
 import { masterAPI } from "../../services/api";
 import CustomAutocomplete from "../common/CustomAutocomplete";
 
@@ -160,11 +160,32 @@ const Form13HeaderSection = ({
   // --- DYNAMIC POD / FPOD OPTIONS FROM local master data ---
   // Managed locally via cascadingPods using the pre-loaded master data.
 
+  // Resolved clean bnfCode (e.g. "HDMS" even if "Hyundai Seabridge" or "HDMS - Hyundai Seabridge" is in formData.bnfCode)
+  const targetBnfCode = React.useMemo(() => {
+    if (!formData.bnfCode) return "";
+    const raw = String(formData.bnfCode).trim();
+    const codeBeforeHyphen = raw.includes("-") ? raw.split("-")[0].trim().toUpperCase() : raw.toUpperCase();
+    const match = (shippingLines || []).find(sl =>
+      (sl.value || sl.code || "").toUpperCase() === codeBeforeHyphen ||
+      (sl.label || sl.name || "").toUpperCase().replace(/\s+/g, " ") === raw.toUpperCase().replace(/\s+/g, " ")
+    );
+    return match ? (match.value || match.code || codeBeforeHyphen).toUpperCase() : codeBeforeHyphen;
+  }, [formData.bnfCode, shippingLines]);
+
   // --- CASCADING DROPDOWN LOGIC ---
 
-  // 1. All Vessels (Removed strict time check to ensure all master data is visible)
+  // 1. All Active Vessels: Filter out past vessels (if today > chaValidTo)
   const allActiveVessels = React.useMemo(() => {
-    return vessels || [];
+    const list = Array.isArray(vessels) ? vessels : [];
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+
+    return list.filter((v) => {
+      if (!v.chaValidTo) return true;
+      const vDate = parseValidToDate(v.chaValidTo);
+      if (!vDate) return true;
+      return vDate >= todayStart;
+    });
   }, [vessels]);
 
   // 2. Shipping Line Options (vessel codes + all master shipping line codes)
@@ -179,18 +200,18 @@ const Form13HeaderSection = ({
       : [];
 
     const combined = [...new Set([...vesselCodes, ...masterCodes])];
-    if (formData.bnfCode && !combined.includes(formData.bnfCode)) {
-      combined.unshift(formData.bnfCode);
+    if (targetBnfCode && !combined.includes(targetBnfCode)) {
+      combined.unshift(targetBnfCode);
     }
     return combined.sort((a, b) => (a || "").localeCompare(b || ""));
-  }, [allActiveVessels, formData.locId, shippingLines, formData.bnfCode]);
+  }, [allActiveVessels, formData.locId, shippingLines, targetBnfCode]);
 
   // 3. Location Options (Filtered by Shipping Line if selected, defaults to all portIds)
   const locOptions = React.useMemo(() => {
-    if (formData.bnfCode) {
+    if (targetBnfCode) {
       const locIds = [...new Set(
         allActiveVessels
-          .filter(v => v.bnfCode === formData.bnfCode)
+          .filter(v => (v.bnfCode || "").toUpperCase() === targetBnfCode)
           .map(v => v.locId)
       )];
       if (locIds.length > 0) {
@@ -205,53 +226,53 @@ const Form13HeaderSection = ({
       value: p.value,
       label: `${p.value} - ${p.label}`
     })).sort((a, b) => a.label.localeCompare(b.label));
-  }, [allActiveVessels, formData.bnfCode, portIds]);
+  }, [allActiveVessels, targetBnfCode, portIds]);
 
   // 4. Vessel Options (Filtered by SL + Loc)
   const vslOptions = React.useMemo(() => {
     return [...new Set(
       allActiveVessels
         .filter(v =>
-          (!formData.bnfCode || v.bnfCode === formData.bnfCode) &&
+          (!targetBnfCode || (v.bnfCode || "").toUpperCase() === targetBnfCode) &&
           (!formData.locId || v.locId === formData.locId)
         )
         .map(v => v.vesselNm)
     )].sort();
-  }, [allActiveVessels, formData.bnfCode, formData.locId]);
+  }, [allActiveVessels, targetBnfCode, formData.locId]);
 
   // 5. VIA Options (Filtered by SL + Loc + Vessel)
   const viaOptions = React.useMemo(() => {
     return [...new Set(
       allActiveVessels
         .filter(v =>
-          (!formData.bnfCode || v.bnfCode === formData.bnfCode) &&
+          (!targetBnfCode || (v.bnfCode || "").toUpperCase() === targetBnfCode) &&
           (!formData.locId || v.locId === formData.locId) &&
           (!formData.vesselNm || v.vesselNm === formData.vesselNm)
         )
         .map(v => v.viaNo)
     )].filter(Boolean).sort();
-  }, [allActiveVessels, formData.bnfCode, formData.locId, formData.vesselNm]);
+  }, [allActiveVessels, targetBnfCode, formData.locId, formData.vesselNm]);
 
   // 6. Terminal Options (Filtered by SL + Loc + Vessel + VIA)
   const trmOptions = React.useMemo(() => {
     return [...new Set(
       allActiveVessels
         .filter(v =>
-          (!formData.bnfCode || v.bnfCode === formData.bnfCode) &&
+          (!targetBnfCode || (v.bnfCode || "").toUpperCase() === targetBnfCode) &&
           (!formData.locId || v.locId === formData.locId) &&
           (!formData.vesselNm || v.vesselNm === formData.vesselNm) &&
           (!formData.viaNo || v.viaNo === formData.viaNo)
         )
         .map(v => v.terminalCode)
     )].filter(Boolean).sort();
-  }, [allActiveVessels, formData.bnfCode, formData.locId, formData.vesselNm, formData.viaNo]);
+  }, [allActiveVessels, targetBnfCode, formData.locId, formData.vesselNm, formData.viaNo]);
 
   // 7. Service Options (Filtered by SL + Loc + Vessel + VIA + Terminal)
   const srvOptions = React.useMemo(() => {
     return [...new Set(
       allActiveVessels
         .filter(v =>
-          (!formData.bnfCode || v.bnfCode === formData.bnfCode) &&
+          (!targetBnfCode || (v.bnfCode || "").toUpperCase() === targetBnfCode) &&
           (!formData.locId || v.locId === formData.locId) &&
           (!formData.vesselNm || v.vesselNm === formData.vesselNm) &&
           (!formData.viaNo || v.viaNo === formData.viaNo) &&
@@ -259,7 +280,7 @@ const Form13HeaderSection = ({
         )
         .map(v => v.service)
     )].filter(Boolean).sort();
-  }, [allActiveVessels, formData.bnfCode, formData.locId, formData.vesselNm, formData.viaNo, formData.terminalCode]);
+  }, [allActiveVessels, targetBnfCode, formData.locId, formData.vesselNm, formData.viaNo, formData.terminalCode]);
 
   // 8. POD Options (Cascading from pods master data)
   const cascadingPods = React.useMemo(() => {

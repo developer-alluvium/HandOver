@@ -5,6 +5,7 @@ import {
   NATURE_OF_CARGO_LOV,
   CARGO_TYPE_LOV,
   SHIPPING_LINE_LOV,
+  parseValidToDate,
 } from "../../utils/esbValidations";
 import { masterData } from "../../data/masterData";
 import { masterAPI } from "../../services/api";
@@ -97,14 +98,21 @@ const ESBHeaderSection = ({
       }
     }
 
-    // Ensure currently selected or prefilled formData.bnfCode is always preserved
+    // Ensure currently selected or prefilled formData.bnfCode is always preserved without repeating
     if (formData.bnfCode) {
       const bnf = formData.bnfCode.toUpperCase().trim();
-      if (!seen.has(bnf)) {
+      const codeOnly = bnf.includes("-") ? bnf.split("-")[0].trim() : bnf;
+      if (!seen.has(codeOnly) && !seen.has(bnf)) {
+        seen.add(codeOnly);
         seen.add(bnf);
+        const matchSl = (shippingLines || []).find(
+          (sl) => (sl.value || sl.code || "").toUpperCase() === codeOnly
+        );
         combined.unshift({
-          value: formData.bnfCode,
-          label: `${formData.bnfCode} - ${formData.bnfCode}`,
+          value: codeOnly,
+          label: matchSl
+            ? `${codeOnly} - ${matchSl.label || matchSl.name || codeOnly}`
+            : (formData.bnfCode.includes("-") ? formData.bnfCode : `${formData.bnfCode} - ${formData.bnfCode}`),
         });
       }
     }
@@ -138,7 +146,21 @@ const ESBHeaderSection = ({
   // 2. Dynamically Filter Vessel Options according to Selected Shipping Line & Port Location
   const filteredVessels = useMemo(() => {
     if (!Array.isArray(vessels) || vessels.length === 0) return [];
-    let list = vessels;
+
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+
+    // 1. Filter out past vessels (if today > chaValidTo, don't show)
+    let list = vessels.filter((v) => {
+      if (!v.chaValidTo) return true;
+      const vDate = parseValidToDate(v.chaValidTo);
+      if (!vDate) return true;
+      return vDate >= todayStart;
+    });
+
+    if (list.length === 0 && vessels.length > 0) {
+      list = vessels;
+    }
 
     if (formData.locCode) {
       const loc = formData.locCode.toUpperCase().trim();
@@ -152,12 +174,29 @@ const ESBHeaderSection = ({
 
     if (formData.bnfCode) {
       const bnf = formData.bnfCode.toUpperCase().trim();
-      const bnfMatched = list.filter(
-        (v) => !v.bnfCode || v.bnfCode.toUpperCase().trim() === bnf
+      const codeOnly = bnf.includes("-") ? bnf.split("-")[0].trim() : bnf;
+
+      const matchSl = (shippingLines || []).find((sl) =>
+        (sl.value || sl.code || "").toUpperCase() === codeOnly ||
+        (sl.label || sl.name || "").toUpperCase().replace(/\s+/g, " ") === bnf.replace(/\s+/g, " ")
       );
+      const expectedCode = matchSl ? (matchSl.value || matchSl.code || "").toUpperCase() : codeOnly;
+
+      const bnfMatched = list.filter((v) => {
+        if (!v.bnfCode) return true;
+        const vBnf = v.bnfCode.toUpperCase().trim();
+        return vBnf === expectedCode || vBnf === codeOnly || vBnf === bnf;
+      });
+
       if (bnfMatched.length > 0) {
         list = bnfMatched;
       }
+    }
+
+    // Exclude dummy fallback vessels if real/live vessels exist
+    const nonDummy = list.filter((v) => !(v.vesselNm || "").toUpperCase().includes("DUMMY VSL"));
+    if (nonDummy.length > 0) {
+      list = nonDummy;
     }
 
     const unique = [];
@@ -175,7 +214,7 @@ const ESBHeaderSection = ({
     return unique.sort((a, b) =>
       (a.vesselNm || a.vesselName || "").localeCompare(b.vesselNm || b.vesselName || "")
     );
-  }, [vessels, formData.locCode, formData.bnfCode]);
+  }, [vessels, formData.locCode, formData.bnfCode, shippingLines]);
 
   const vesselOptions = useMemo(() => {
     return filteredVessels.map((v) => ({
@@ -305,15 +344,19 @@ const ESBHeaderSection = ({
               freeSolo={true}
               disabled={readOnly}
               error={!!errors.bnfCode}
-              onChange={(selectedBnf) => {
-                onChange("bnfCode", selectedBnf);
-                onChange("bookLine", selectedBnf);
+              onChange={(selectedBnf, rawOpt) => {
+                const code = (typeof rawOpt === "object" && rawOpt?.value)
+                  ? rawOpt.value
+                  : (selectedBnf && selectedBnf.includes("-") ? selectedBnf.split("-")[0].trim() : selectedBnf);
+                onChange("bnfCode", code);
+                onChange("bookLine", code);
 
-                if (selectedBnf && formData.vesselNm && Array.isArray(vessels)) {
+                if (code && formData.vesselNm && Array.isArray(vessels)) {
+                  const uCode = code.toUpperCase();
                   const isVesselValidForLine = vessels.some(
                     (v) =>
                       (v.vesselNm || v.vesselName) === formData.vesselNm &&
-                      (!v.bnfCode || v.bnfCode.toUpperCase() === selectedBnf.toUpperCase())
+                      (!v.bnfCode || v.bnfCode.toUpperCase() === uCode)
                   );
                   if (!isVesselValidForLine) {
                     onChange("vesselNm", "");
