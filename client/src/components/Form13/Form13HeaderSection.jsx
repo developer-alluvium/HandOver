@@ -338,8 +338,11 @@ const Form13HeaderSection = ({
 
     // Unique by podCd and sort
     const uniqueMap = new Map(podsToUse.map(p => [p.podCd, p]));
-    if (formData.pod && !uniqueMap.has(formData.pod)) {
-      uniqueMap.set(formData.pod, { podCd: formData.pod, podNm: formData.pod });
+    if (formData.pod) {
+      const cleanPod = String(formData.pod).split(" - ")[0].trim();
+      if (cleanPod && !uniqueMap.has(cleanPod)) {
+        uniqueMap.set(cleanPod, { podCd: cleanPod, podNm: cleanPod });
+      }
     }
     return [...uniqueMap.values()]
       .sort((a, b) => (a.podNm || "").localeCompare(b.podNm || ""));
@@ -516,10 +519,20 @@ const Form13HeaderSection = ({
         selectOptions = srvOptions.map(opt => ({ value: opt, label: opt }));
         break;
       case "pod":
-        selectOptions = cascadingPods.map(p => ({
-          value: p.podCd,
-          label: `${p.podCd} - ${p.podNm}`
-        }));
+        selectOptions = cascadingPods.map(p => {
+          const cd = (p.podCd || "").trim();
+          const nm = (p.podNm || "").trim();
+          let label = cd;
+          if (nm && nm !== cd && !cd.toUpperCase().includes(nm.toUpperCase())) {
+            label = `${cd} - ${nm}`;
+          } else if (nm) {
+            label = nm;
+          }
+          return {
+            value: cd,
+            label: label
+          };
+        });
         break;
       case "cargoTp":
         selectOptions = cargoTypes;
@@ -563,7 +576,11 @@ const Form13HeaderSection = ({
             options={selectOptions}
             value={formData[fieldName]}
             onChange={(val, rawOpt) => {
-              onFormDataChange("header", fieldName, val);
+              let cleanVal = val;
+              if (fieldName === "pod" && typeof val === "string" && val.includes(" - ")) {
+                cleanVal = val.split(" - ")[0].trim();
+              }
+              onFormDataChange("header", fieldName, cleanVal);
               if (fieldName === "shipperNm" && rawOpt && rawOpt.code) {
                 onFormDataChange("header", "shipperCd", rawOpt.code);
               }

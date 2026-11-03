@@ -298,19 +298,34 @@ const ESB = () => {
           job.operations?.[0]?.statusDetails?.[0]?.booking_no ||
           "";
 
+        // BL No should always pick Booking No
         const blNo =
+          bNo ||
+          job.booking_no ||
+          job.bookingNo ||
+          getField(job, "booking_no", "bookingNo", "shpInstructNo") ||
           job.bl_no ||
           job.blNo ||
-          getField(job, "bl_no", "blNo") ||
-          job.job_no ||
-          cleanSearchVal;
+          "";
 
         // 4. Vessel Name & Via No
         const vNm = getField(job, "vessel_name", "vessel", "vesselName") || "";
         const vVia = getField(job, "voyage", "via_no", "viaNo") || "001";
 
         // 5. FPOD / Destination
-        const fpod = getField(job, "destination", "port_of_discharge", "pod", "destination_port") || "";
+        const rawFpod = getField(job, "destination", "port_of_discharge", "pod", "destination_port") || "";
+        let fpod = "";
+        if (rawFpod) {
+          const strFpod = String(rawFpod).trim();
+          const matchParen = strFpod.match(/\(([A-Za-z0-9]+)\)/);
+          if (matchParen) {
+            fpod = matchParen[1].toUpperCase();
+          } else if (strFpod.includes(" - ")) {
+            fpod = strFpod.split(" - ")[0].trim().toUpperCase();
+          } else {
+            fpod = strFpod.toUpperCase();
+          }
+        }
 
         // 6. Format Date helper
         const formatToDDMMYYYY = (dStr) => {

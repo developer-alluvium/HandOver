@@ -602,12 +602,17 @@ const Form13 = () => {
         let extractedPodName = "";
 
         if (rawPod) {
-          const match = String(rawPod).match(/\(([^)]+)\)\s*(.*)/);
-          if (match) {
-            extractedPodCode = match[1].trim();
-            extractedPodName = match[2].trim();
+          const strPod = String(rawPod).trim();
+          const matchParen = strPod.match(/\(([^)]+)\)\s*(.*)/) || strPod.match(/([^(]+)\s*\(([^)]+)\)/);
+          if (matchParen) {
+            extractedPodCode = (matchParen[1].length <= 6 ? matchParen[1] : matchParen[2]).trim();
+            extractedPodName = (matchParen[1].length <= 6 ? matchParen[2] : matchParen[1]).trim();
+          } else if (strPod.includes(" - ")) {
+            const parts = [...new Set(strPod.split(" - ").map(s => s.trim()).filter(Boolean))];
+            extractedPodCode = parts[0] || "";
+            extractedPodName = parts.slice(1).join(" - ") || "";
           } else {
-            extractedPodCode = String(rawPod).trim();
+            extractedPodCode = strPod;
           }
         }
 
@@ -642,6 +647,9 @@ const Form13 = () => {
           if (matched) {
             resolvedPodCode = matched.podCd;
           }
+        }
+        if (resolvedPodCode && typeof resolvedPodCode === "string" && resolvedPodCode.includes(" - ")) {
+          resolvedPodCode = resolvedPodCode.split(" - ")[0].trim();
         }
 
         // Helper to format dates to YYYY-MM-DD for HTML5 date inputs & ODeX schema

@@ -529,7 +529,13 @@ const ESBHeaderSection = ({
               freeSolo={true}
               loading={fpodLoading}
               onInputChange={(txt) => setFpodSearch(txt)}
-              onChange={(val) => onChange("pod", val)}
+              onChange={(val) => {
+                let cleanVal = val;
+                if (typeof val === "string" && val.includes(" - ")) {
+                  cleanVal = val.split(" - ")[0].trim();
+                }
+                onChange("pod", cleanVal);
+              }}
             />
             {errors.pod && <span className="error-text">{errors.pod}</span>}
           </div>

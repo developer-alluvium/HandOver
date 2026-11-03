@@ -99,17 +99,38 @@ const CustomAutocomplete = ({
     const handleClickOutside = (e) => {
       if (containerRef.current && !containerRef.current.contains(e.target)) {
         setIsOpen(false);
-        setIsTyping(false);
-        if (!freeSolo) {
-          setInputValue(selectedOption ? selectedOption.label : "");
-        } else if (onChange && inputValue !== value) {
-          onChange(inputValue);
+        if (isTyping) {
+          setIsTyping(false);
+          if (!freeSolo) {
+            setInputValue(selectedOption ? selectedOption.label : "");
+          } else if (onChange) {
+            const trimmedInput = inputValue.trim().toUpperCase();
+            // Check if current input matches any option's label or value
+            const matched = normalizedOptions.find(
+              (opt) =>
+                String(opt.label).trim().toUpperCase() === trimmedInput ||
+                String(opt.value).trim().toUpperCase() === trimmedInput
+            );
+            if (matched) {
+              setInputValue(matched.label);
+              if (matched.value !== value) {
+                onChange(matched.value, matched.raw || matched);
+              }
+            } else if (inputValue !== value) {
+              onChange(inputValue);
+            }
+          }
+        } else {
+          // User was not actively typing; ensure input reflects currently selected option
+          if (selectedOption) {
+            setInputValue(selectedOption.label);
+          }
         }
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [selectedOption, freeSolo, inputValue, value, onChange]);
+  }, [selectedOption, freeSolo, isTyping, inputValue, value, onChange, normalizedOptions]);
 
   // Auto-scroll highlighted item into view
   useEffect(() => {
@@ -133,7 +154,17 @@ const CustomAutocomplete = ({
     }
 
     if (freeSolo && onChange) {
-      onChange(newText);
+      const trimmed = newText.trim().toUpperCase();
+      const matched = normalizedOptions.find(
+        (opt) =>
+          String(opt.label).trim().toUpperCase() === trimmed ||
+          String(opt.value).trim().toUpperCase() === trimmed
+      );
+      if (matched) {
+        onChange(matched.value, matched.raw || matched);
+      } else {
+        onChange(newText);
+      }
     }
   };
 
