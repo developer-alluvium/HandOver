@@ -316,7 +316,20 @@ export const SHIPPING_LINE_RULES = {
     siCheck: {
       enabled: true,
     },
-    specialNotes: "For Hapag Lloyd, BL number is required for non-reefer cargo",
+    specialNotes: "For Hapag Lloyd, BL number is required for non-reefer cargo, and SI_COPY attachment is mandatory",
+  },
+  // DEALP - Demo line for Hapag Lloyd configuration
+  DEALP: {
+    name: "Hapag Lloyd (Demo)",
+    blNumberRule: {
+      requires: ["bookCopyBlNo"],
+      condition: (cargoTp) => cargoTp !== "REF",
+      note: 'BL Number is required when cargo type is not "Reefer"',
+    },
+    siCheck: {
+      enabled: true,
+    },
+    specialNotes: "For DEALP / Hapag Lloyd, BL number is required for non-reefer cargo, and SI_COPY attachment is mandatory",
   },
 
   // CMA CGM Agencies
@@ -590,6 +603,7 @@ export const ATTACHMENT_REQUIREMENTS = {
   // Attachment titles mapping from images
   ATTACHMENT_TITLES: {
     BOOKING_COPY: "Booking Copy",
+    SI_COPY: "Shipping Instruction (SI Copy)",
     PRE_EGM: "Pre-EGM",
     SHIP_BILL: "Shipping Bill",
     SHIPPING_INSTRUCTION: "Shipping instruction (SI)",
@@ -938,6 +952,13 @@ export const getRequiredAttachments = (formData) => {
 
   if (hasVgmN && VgmAnxr1Ports.includes(normLocId) && VgmAnxr1Origins.includes(normOrigin)) {
     addReq("VGM_ANXR1");
+  }
+
+  // 24. SI_COPY - Mandatory for Hapag-Lloyd (HLCU, HAPAG) and Demo line DEALP
+  const normBnfCode = (formData.bnfCode || "").trim().toUpperCase();
+  const isHapagLine = ["HLCU", "HAPAG", "HAPAG LLOYD", "HAPAG LLYOD", "DEALP"].includes(normBnfCode);
+  if (isHapagLine) {
+    addReq("SI_COPY");
   }
 
   return required;
@@ -1609,7 +1630,7 @@ export const isFieldVisible = (fieldName, formData) => {
 
   // BL Number - Hapag Lloyd for non-reefer
   if (fieldName === "bookCopyBlNo") {
-    const hapagCodes = ["HAPAG", "HLCU"];
+    const hapagCodes = ["HAPAG", "HLCU", "DEALP", "HAPAG LLOYD", "HAPAG LLYOD"];
     return hapagCodes.includes(bnfCode?.toUpperCase()) && cargoTp !== "REF";
   }
 

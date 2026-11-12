@@ -25,6 +25,7 @@ import {
 
 const ALL_DOC_TYPES = {
   BOOKING_COPY: "Booking Copy",
+  SI_COPY: "Shipping Instruction (SI Copy)",
   PRE_EGM: "Pre-EGM",
   SHIP_BILL: "Shipping Bill",
   SHIPPING_INSTRUCTION: "Shipping instruction (SI)",

@@ -348,9 +348,45 @@ const ESB = () => {
           (job.consignees?.[0]?.consignee_name) ||
           job.buyerThirdPartyInfo?.buyer?.name ||
           "";
-        const cargoDescVal = getField(job, "cargo_description", "cargoDesc", "goods_description") || "GENERAL CARGO";
-        const hsnVal = getField(job, "hsn_code", "hsnCode") || "";
-        const pkgTypeVal = getField(job, "package_unit", "pkg_type") || "BOX";
+        // 6b. First Product Details (RITC for HSN, Exim Code for SB Type, etc.)
+        const firstProduct = (job.invoices?.[0]?.products?.[0]) || (job.products?.[0]) || {};
+        const ritcVal = firstProduct.ritc || firstProduct.ritcNo || firstProduct.hsn_code || firstProduct.hsnCode || "";
+        const hsnVal = String(ritcVal || getField(job, "hsn_code", "hsnCode") || "").trim();
+
+        // Marks & Nos from job / first product
+        const marksVal = getField(job, "marks_nos", "marks_numbers", "marksAndNumbers") ||
+          firstProduct.marks_nos ||
+          firstProduct.marks ||
+          "N/M";
+
+        // Net Weight (KG) from export job or container netWeight
+        const exportNetWt = getField(job, "net_weight_kg", "net_weight", "netWeight") || "";
+
+        // Shipping Bill Type resolution from eximCode:
+        // - "00" => "DFS" (Duty Free)
+        // - "03" or "50" (Advance licence) => "LIC" (Licensed)
+        // - Any other code => "DS" (Drawback)
+        let resolvedSbType = "DFS";
+        const rawEximCode = String(firstProduct.eximCode || getField(job, "exim_scheme", "eximCode", "exim_code") || "").trim();
+        if (rawEximCode) {
+          const eximClean = rawEximCode.padStart(2, "0");
+          if (eximClean === "00" || rawEximCode === "0" || rawEximCode === "00") {
+            resolvedSbType = "DFS";
+          } else if (rawEximCode === "03" || rawEximCode === "3" || rawEximCode === "50" || rawEximCode.includes("03") || rawEximCode.includes("50")) {
+            resolvedSbType = "LIC";
+          } else {
+            resolvedSbType = "DS";
+          }
+        }
+
+        // PCIN Number from statusDetails
+        const pcinVal = (job.operations?.[0]?.statusDetails?.[0]?.pcinNo) ||
+          (job.operations?.[0]?.statusDetails?.[0]?.cinNo) ||
+          getField(job, "pcinNo", "pcin", "cinNo") ||
+          "SEZ";
+
+        const cargoDescVal = getField(job, "cargo_description", "cargoDesc", "goods_description") || firstProduct.description || "GENERAL CARGO";
+        const pkgTypeVal = getField(job, "package_unit", "pkg_type") || firstProduct.qtyUnit || "BOX";
         const totalPkgsVal = getField(job, "total_no_of_pkgs", "no_of_packages", "noOfPkg") || "";
 
         // 7. Containers mapping
@@ -360,29 +396,32 @@ const ESB = () => {
 
         let mappedContainers = [];
         if (rawContainers && rawContainers.length > 0) {
-          mappedContainers = rawContainers.map((c) => ({
-            cntNo: (getField(c, "containerNo", "cntnrNo", "cntNo") || "").toUpperCase(),
-            shipBillNo: sbNoVal || getField(c, "shipBillNo", "shippingBillNo") || "",
-            shipBillDt: sbDateFormatted || getField(c, "shipBillDt", "shippingBillDt") || "",
-            leoDt: formatToDDMMYYYY(getField(c, "leoDt", "leoDate")),
-            pcinNo: "SEZ",
-            pol: resolvedLoc,
-            pod: fpod,
-            grossWt: String(getField(c, "grossWeight", "vgmWtInvoice", "totWt") || ""),
-            cargoWt: String(getField(c, "grossWeight", "vgmWtInvoice") || ""),
-            noOfPkg: String(totalPkgsVal || getField(c, "pkgsStuffed", "noOfPkg") || ""),
-            typOfPackages: pkgTypeVal,
-            cargoTp: "GEN",
-            shipBillTp: "DFS",
-            exporterNm: expNmVal,
-            iec: iecVal,
-            consigneeNm: consigneeVal,
-            markNum: "N/M",
-            cargoDesc: cargoDescVal,
-            hsnCode: hsnVal,
-            socFlag: "N",
-            cntnrAgentCode: getField(c, "cntnrAgentCode", "agentCode") || "AABCH7319B",
-          }));
+          mappedContainers = rawContainers.map((c) => {
+            const cNetWt = getField(c, "netWeight", "net_weight", "cargoWt") || exportNetWt || getField(c, "grossWeight", "vgmWtInvoice") || "";
+            return {
+              cntNo: (getField(c, "containerNo", "cntnrNo", "cntNo") || "").toUpperCase(),
+              shipBillNo: sbNoVal || getField(c, "shipBillNo", "shippingBillNo") || "",
+              shipBillDt: sbDateFormatted || getField(c, "shipBillDt", "shippingBillDt") || "",
+              leoDt: formatToDDMMYYYY(getField(c, "leoDt", "leoDate")),
+              pcinNo: pcinVal,
+              pol: resolvedLoc,
+              pod: fpod,
+              grossWt: String(getField(c, "grossWeight", "vgmWtInvoice", "totWt") || ""),
+              cargoWt: String(cNetWt),
+              noOfPkg: String(totalPkgsVal || getField(c, "pkgsStuffed", "noOfPkg") || ""),
+              typOfPackages: pkgTypeVal,
+              cargoTp: "GEN",
+              shipBillTp: resolvedSbType,
+              exporterNm: expNmVal,
+              iec: iecVal,
+              consigneeNm: consigneeVal,
+              markNum: marksVal,
+              cargoDesc: cargoDescVal,
+              hsnCode: hsnVal,
+              socFlag: "N",
+              cntnrAgentCode: getField(c, "cntnrAgentCode", "agentCode") || "AABCH7319B",
+            };
+          });
         } else {
           mappedContainers = [
             {
@@ -390,19 +429,19 @@ const ESB = () => {
               shipBillNo: sbNoVal || "",
               shipBillDt: sbDateFormatted || "",
               leoDt: "",
-              pcinNo: "SEZ",
+              pcinNo: pcinVal,
               pol: resolvedLoc,
               pod: fpod,
               grossWt: "",
-              cargoWt: "",
+              cargoWt: String(exportNetWt || ""),
               noOfPkg: String(totalPkgsVal || ""),
               typOfPackages: pkgTypeVal,
               cargoTp: "GEN",
-              shipBillTp: "DFS",
+              shipBillTp: resolvedSbType,
               exporterNm: expNmVal,
               iec: iecVal,
               consigneeNm: consigneeVal,
-              markNum: "N/M",
+              markNum: marksVal,
               cargoDesc: cargoDescVal,
               hsnCode: hsnVal,
               socFlag: "N",

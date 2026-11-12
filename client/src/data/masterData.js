@@ -235,6 +235,23 @@ export const masterData = {
     { value: "INLDH6", label: "Ludhiana" },
     { value: "INLON6", label: "Loni" },
     { value: "INMDG6", label: "Madgaon" },
+    // ICEGATE ICD Locations
+    { value: "INJKA6", label: "ICD Sachana (Viramgam)" },
+    { value: "INVCN6", label: "ICD Virochannagar" },
+    { value: "INSBI6", label: "ICD Sabarmati" },
+    { value: "INSAU6", label: "ICD Thar Dry Port (Sanand)" },
+    { value: "INCEM6", label: "ICD Sanand-II" },
+    { value: "INVGR6", label: "ICD Viramgam (Bhojwa)" },
+    { value: "INAKV6", label: "ICD Ankleshwar" },
+    { value: "INBRC6", label: "ICD Dasrath (Vadodara)" },
+    { value: "INSAJ6", label: "ICD Tumb (Valsad)" },
+    { value: "INDAH6", label: "ICD Dahej" },
+    { value: "INWDH6", label: "ICD Morbi" },
+    { value: "INTKD6", label: "ICD Tughlakabad (Delhi)" },
+    { value: "INDER6", label: "ICD Dadri" },
+    { value: "INPPG6", label: "ICD Patparganj" },
+    { value: "INMBD6", label: "ICD Moradabad" },
+    { value: "INJAI6", label: "ICD Jaipur" },
   ],
 
   // Special Stow Options

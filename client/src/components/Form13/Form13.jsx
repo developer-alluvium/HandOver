@@ -195,26 +195,26 @@ const Form13 = () => {
   const getUnmergedIndex = (mergedContainerIndex, sbIndex) => {
     const uniqueNos = [];
     const containerNoToUnmergedIndices = {};
-    
+
     formData.containers.forEach((c, idx) => {
       const cNo = (c.cntnrNo || "").trim().toUpperCase();
       const key = cNo || `EMPTY_INDEX_${idx}`;
-      
+
       if (!containerNoToUnmergedIndices[key]) {
         containerNoToUnmergedIndices[key] = [];
         uniqueNos.push(key);
       }
       containerNoToUnmergedIndices[key].push(idx);
     });
-    
+
     const containerKey = uniqueNos[mergedContainerIndex];
     if (!containerKey) return mergedContainerIndex;
-    
+
     const unmergedIndices = containerNoToUnmergedIndices[containerKey];
     if (!unmergedIndices || unmergedIndices.length <= sbIndex) {
       return unmergedIndices ? unmergedIndices[unmergedIndices.length - 1] : mergedContainerIndex;
     }
-    
+
     return unmergedIndices[sbIndex];
   };
 
@@ -328,7 +328,7 @@ const Form13 = () => {
       if (needsCHACodeUpdate || needsContainersUpdate) {
         setFormData((prev) => {
           let newCHACode = prev.CHACode;
-          
+
           // Auto-populate CHACode if it's empty
           if (!prev.CHACode) {
             newCHACode = "AAKCS6838D";
@@ -544,7 +544,7 @@ const Form13 = () => {
 
         // 6. Consignee Name & Address
         const consigneeNm = job.consignee_name || (job.consignees?.[0]?.consignee_name) || job.buyerThirdPartyInfo?.buyer?.name || "";
-        
+
         let resolvedConsigneeAddr = job.consignee_address || (job.consignees?.[0]?.address) || "";
         if (!resolvedConsigneeAddr && job.buyerThirdPartyInfo?.buyer) {
           const buyer = job.buyerThirdPartyInfo.buyer;
@@ -620,7 +620,7 @@ const Form13 = () => {
         if (Array.isArray(pods) && pods.length > 0 && extractedPodCode) {
           const codeLower = extractedPodCode.toLowerCase();
           const nameLower = extractedPodName.toLowerCase();
-          
+
           let allMasterPods = [];
           pods.forEach(loc => {
             loc.terminal?.forEach(term => {
@@ -897,6 +897,13 @@ const Form13 = () => {
           docMappings.push({ title: "GATE_PASS", url: gpUrl, name: cleanFileName(rawName, "gate_pass.pdf") });
         }
 
+        // Shipping Instruction Copy (SI_COPY - mandatory for HLCU / DEALP)
+        const siUrl = pickUrl(statusDet.shippingInstructionsUpload) || pickUrl(job.shippingInstructionsUpload);
+        if (siUrl) {
+          const rawName = siUrl.split("/").pop().split("?")[0];
+          docMappings.push({ title: "SI_COPY", url: siUrl, name: cleanFileName(rawName, "shipping_instruction.pdf") });
+        }
+
         // Fetch documents as base64 in parallel
         let fetchedAttachments = [];
         if (docMappings.length > 0) {
@@ -1158,7 +1165,7 @@ const Form13 = () => {
           const newVgmContainers = uniqueVgmContainers.filter(c => !existingNos.includes((c.cntnrNo || "").trim().toUpperCase()));
 
           // Only append new containers if existing containers were not populated from job (or user had empty initial state)
-          const finalContainers = newVgmContainers.length > 0 
+          const finalContainers = newVgmContainers.length > 0
             ? [...updatedContainers, ...newVgmContainers]
             : updatedContainers;
 
@@ -1589,9 +1596,10 @@ const Form13 = () => {
       checkPattern("bookCopyBlNo", "Booking Copy / BL No", formData.bookCopyBlNo, alphanumericNoSpacePattern, true);
     }
 
-    // Hapag Lloyd Specific
+    // Hapag Lloyd Specific (HLCU, HAPAG, DEALP)
+    const isHapagLine = ["HAPAG LLYOD", "HAPAG LLOYD", "HAPAG", "HLCU", "DEALP"].includes((formData.bnfCode || "").trim().toUpperCase());
     if (
-      (formData.bnfCode === "Hapag Llyod" || formData.bnfCode === "HAPAG" || formData.bnfCode === "HLCU") &&
+      isHapagLine &&
       formData.cargoTp !== "REF" &&
       !formData.bookCopyBlNo
     ) {
@@ -2182,7 +2190,7 @@ const Form13 = () => {
       if (path.startsWith("cntrList/")) {
         const parts = path.split("/");
         const containerIndex = parseInt(parts[1], 10);
-        
+
         if (path.includes("/sbDtlsVo/")) {
           const sbIndex = parseInt(parts[3], 10);
           const field = parts[4];
