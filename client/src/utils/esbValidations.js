@@ -36,6 +36,36 @@ export const CONTAINER_STATUS_LOV = [
   { value: "LCL", label: "Less than Container Load (LCL)" },
 ];
 
+export const BOOKING_LOCATION_LOV = [
+  { value: "1", label: "1 - Nhava Sheva" },
+  { value: "2", label: "2 - Mundra" },
+  { value: "3", label: "3 - Kolkata" },
+  { value: "4", label: "4 - Ahmedabad" },
+  { value: "5", label: "5 - Chennai" },
+  { value: "6", label: "6 - Tuticorin" },
+  { value: "7", label: "7 - Hazira" },
+  { value: "8", label: "8 - Krishnapatnam" },
+  { value: "9", label: "9 - ICD Bangalore" },
+  { value: "10", label: "10 - ICD Nagpur" },
+  { value: "11", label: "11 - Jaipur ICD" },
+  { value: "12", label: "12 - ICD Baroda / Ankleskwar" },
+  { value: "13", label: "13 - ICD Hyderabad" },
+  { value: "14", label: "14 - ICD Talegaon / Pune" },
+  { value: "15", label: "15 - Vizag" },
+  { value: "16", label: "16 - Mangalore" },
+  { value: "17", label: "17 - GOA" },
+  { value: "18", label: "18 - Agra" },
+  { value: "19", label: "19 - Aurangabad" },
+  { value: "20", label: "20 - Indore" },
+  { value: "21", label: "21 - Jodhpur" },
+  { value: "22", label: "22 - Kakinada" },
+  { value: "23", label: "23 - Kanpur" },
+  { value: "24", label: "24 - Mandideep" },
+  { value: "25", label: "25 - Moradabad" },
+  { value: "26", label: "26 - Ludhiana" },
+  { value: "27", label: "27 - NCR" },
+];
+
 export const NATURE_OF_CARGO_LOV = [
   { value: "C", label: "Containerised (C)" },
   { value: "CP", label: "Containerised Project Cargo (CP)" },

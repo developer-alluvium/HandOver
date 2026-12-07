@@ -2,6 +2,7 @@
 import express from "express";
 import { S3Client, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import dotenv from "dotenv";
+import auditMiddleware from "../middleware/auditTrail.js";
 dotenv.config();
 const router = express.Router();
 
@@ -24,7 +25,7 @@ const s3 = new S3Client({
   },
 });
 
-router.post("/api/delete-s3-file", async (req, res) => {
+router.post("/api/delete-s3-file", auditMiddleware("ODEX_S3File"), async (req, res) => {
   const rawKey = req.body.key;
   if (!rawKey) {
     return res.status(400).json({ message: "Missing file key" });

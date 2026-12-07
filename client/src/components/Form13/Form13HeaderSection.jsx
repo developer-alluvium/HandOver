@@ -91,17 +91,36 @@ const Form13HeaderSection = ({
         setShipperLoading(true);
         const res = await masterAPI.getShippers(searchTerm, locCode, termCode);
         if (active) {
-          let options = (res.data || []).map(item => ({
-            value: item.shipperNm,
-            code: item.shipperCd,
-            portCd: item.portCd,
-            terminal: item.terminal,
-            label: item.terminal
-              ? `${item.shipperNm} (${item.shipperCd}) [Port: ${item.portCd}, Term: ${item.terminal}]`
-              : item.portCd
-              ? `${item.shipperNm} (${item.shipperCd}) [Port: ${item.portCd}]`
-              : `${item.shipperNm} (${item.shipperCd})`
-          }));
+          let rawList = res.data || [];
+          let options = [];
+          const seenLabels = new Set();
+
+          for (const item of rawList) {
+            const sNm = (item.shipperNm || "").trim();
+            const sCd = (item.shipperCd || "").trim();
+            const pCd = (item.portCd || "").trim();
+            const tCd = (item.terminal || "").trim();
+
+            const label = tCd
+              ? `${sNm} (${sCd}) [Port: ${pCd}, Term: ${tCd}]`
+              : pCd
+                ? `${sNm} (${sCd}) [Port: ${pCd}]`
+                : sCd
+                  ? `${sNm} (${sCd})`
+                  : sNm;
+
+            const dedupeKey = label.toUpperCase();
+            if (!seenLabels.has(dedupeKey)) {
+              seenLabels.add(dedupeKey);
+              options.push({
+                value: sNm,
+                code: sCd,
+                portCd: pCd,
+                terminal: tCd,
+                label: label
+              });
+            }
+          }
 
           const hasOther = options.some(o => (o.code || "").toUpperCase() === "OTHR" || (o.value || "").toUpperCase() === "OTHER SHIPPER");
           if (!hasOther) {
@@ -375,11 +394,11 @@ const Form13HeaderSection = ({
 
     return unique.sort((a, b) => (a.label || "").localeCompare(b.label || ""));
   }, [formData.locId]);
-  
+
   // 10. Selected Vessel Details (for Cut-off display)
   const selectedVesselData = React.useMemo(() => {
     if (!formData.vesselNm) return null;
-    return allActiveVessels.find(v => 
+    return allActiveVessels.find(v =>
       v.vesselNm === formData.vesselNm &&
       (!formData.locId || v.locId === formData.locId) &&
       (!formData.viaNo || v.viaNo === formData.viaNo)
@@ -452,7 +471,7 @@ const Form13HeaderSection = ({
               return option.label || "";
             }}
             value={
-              fpodOptions.find(opt => opt.value === formData.fpod) || 
+              fpodOptions.find(opt => opt.value === formData.fpod) ||
               (formData.fpod ? { value: formData.fpod, label: formData.fpod } : null)
             }
             onChange={(e, newValue) => {
@@ -599,8 +618,8 @@ const Form13HeaderSection = ({
             loading={fieldName === "shipperNm" ? shipperLoading : false}
           />
           {fieldName === "vesselNm" && selectedVesselData?.chaValidTo && (
-            <Typography 
-              variant="caption" 
+            <Typography
+              variant="caption"
               sx={{ color: "#d32f2f", fontWeight: "bold", display: "block", mt: 0.5 }}
             >
               Cut-off: {selectedVesselData.chaValidTo}

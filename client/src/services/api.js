@@ -19,6 +19,20 @@ api.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    try {
+      const rawUser = localStorage.getItem("userData");
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        if (parsed?.username || parsed?.email) {
+          config.headers["x-username"] = parsed.username || parsed.email;
+        }
+        if (parsed?.role) {
+          config.headers["x-user-role"] = parsed.role;
+        }
+      }
+    } catch {
+      // ignore storage parse error
+    }
     return config;
   },
   (error) => Promise.reject(error)

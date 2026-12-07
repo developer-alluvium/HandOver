@@ -3,6 +3,7 @@ import express from "express";
 import ESB from "../models/ESB.js";
 import axios from "axios";
 import config from "../config.js";
+import auditMiddleware from "../middleware/auditTrail.js";
 
 const router = express.Router();
 
@@ -72,6 +73,9 @@ const ALLOWED_HEADER_KEYS = [
   "srchCntNo",
   "egmRequestcntnrVoList",
   "egmReqAttVoList",
+  "status",
+  "remarks",
+  "egmReqId",
 ];
 
 const ALLOWED_CONTAINER_KEYS = [
@@ -150,7 +154,7 @@ export const cleanOdexPayload = (rawEgmVo) => {
 const samplePdfData =
   "JVBERi0xLjEKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAyMDAgMjAwXSA+PgplbmRvYmoKeHJlZgowIDQKMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAxMCAwMDAwMCBuIAowMDAwMDAwNjIgMDAwMDAgbiAKMDAwMDAwMTE3IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1Jvb3QgMSAwIFIgL1NpemUgNCA+PgpzdGFydHhyZWYKMTc4CiUlRU9G";
 
-const ALLOWED_ATT_TITLES = ["LOC", "BKG", "EIR", "TSR", "CLP", "SB", "GP", "O"];
+const ALLOWED_ATT_TITLES = ["LOC", "BKG", "EIR", "TSR", "CLP", "SB", "GP", "O", "BOOK_PRTY_DCLR"];
 
 export const sanitizeAttachments = (rawAttList) => {
   let attList = Array.isArray(rawAttList) && rawAttList.length > 0 ? rawAttList : [];
@@ -158,7 +162,8 @@ export const sanitizeAttachments = (rawAttList) => {
   return attList.map((a) => {
     let title = (a.attTitle || "O").toUpperCase().trim();
     let desc = (a.attDesc || "").trim();
-    if (!ALLOWED_ATT_TITLES.includes(title) && !/^[A-Z0-9]{2,10}$/.test(title)) {
+    // Allow any standard or master-defined attachment title code up to 50 chars including underscores (e.g. BOOK_PRTY_DCLR)
+    if (!ALLOWED_ATT_TITLES.includes(title) && !/^[A-Z0-9_]{2,50}$/.test(title)) {
       desc = desc ? `${title} - ${desc}` : title;
       title = "O";
     }
@@ -454,7 +459,7 @@ router.post("/attachment-master", async (req, res) => {
 });
 
 // Submit e-SB (Shipping Bill) API
-router.post("/submit", async (req, res) => {
+router.post("/submit", auditMiddleware("ODEX_ESB"), async (req, res) => {
   try {
     const formData = req.body;
     const { skipOdex = false } = formData;
@@ -486,16 +491,20 @@ router.post("/submit", async (req, res) => {
       return fallback;
     };
 
-    const headerPol = cleanPortCode(egmVo.portOfSBFiled || egmVo.locCode || egmVo.gatewayLocCode, "INNSA1");
+    const seaPort = cleanPortCode(egmVo.locCode || egmVo.portCode || egmVo.portOfSBFiled, "INNSA1");
     const headerPod = cleanPortCode(egmVo.pod, "AOBDD");
+    const sbProcessedLoc = cleanPortCode(egmVo.portOfSBFiled || egmVo.icdLocCode || seaPort, seaPort);
+    const bookingOriginLoc = cleanPortCode(egmVo.icdLocCode || egmVo.portOfSBFiled || seaPort, seaPort);
+    const gatewayOfficeLoc = cleanPortCode(egmVo.gatewayLocCode || seaPort, seaPort);
+
     egmVo.hashKey = config.odex?.hashKey || getHashKey();
     egmVo.pyrCode = config.odex?.pyrCode || egmVo.pyrCode || "ODeX/IN/SHP/2510/00002";
-    egmVo.locCode = headerPol;
-    egmVo.portCode = headerPol;
-    egmVo.icdLocCode = cleanPortCode(egmVo.icdLocCode, headerPol);
-    egmVo.gatewayLocCode = cleanPortCode(egmVo.gatewayLocCode, headerPol);
+    egmVo.locCode = seaPort;
+    egmVo.portCode = seaPort;
+    egmVo.icdLocCode = bookingOriginLoc;
+    egmVo.gatewayLocCode = gatewayOfficeLoc;
     egmVo.bookOfcLoc = cleanPortCode(egmVo.bookOfcLoc, "");
-    egmVo.portOfSBFiled = headerPol;
+    egmVo.portOfSBFiled = sbProcessedLoc;
     egmVo.pod = headerPod;
 
     delete egmVo.cargoTp;
@@ -508,7 +517,7 @@ router.post("/submit", async (req, res) => {
 
     if (Array.isArray(egmVo.egmRequestcntnrVoList)) {
       egmVo.egmRequestcntnrVoList = egmVo.egmRequestcntnrVoList.map((c) => {
-        const cPol = cleanPortCode(c.pol, headerPol);
+        const cPol = cleanPortCode(c.pol || sbProcessedLoc, sbProcessedLoc);
         const cPod = cleanPortCode(c.pod, headerPod);
         let cFpod = cleanPortCode(c.fpod || c.pod, headerPod);
         // FPOD cannot equal POL when POD is different
@@ -656,12 +665,13 @@ router.post("/status", async (req, res) => {
       const newStatus = dataObj?.status || "VERIFIED";
 
       if (dataObj?.egmReqId || bookNo) {
+        const queryFilter = req.body._id ? { _id: req.body._id } : { bookNo: bookNo, bnfCode: bnfCode };
         await ESB.findOneAndUpdate(
-          { bookNo: bookNo, bnfCode: bnfCode },
+          queryFilter,
           {
             $set: {
               status: newStatus,
-              egmReqId: dataObj.egmReqId,
+              egmReqId: dataObj.egmReqId || undefined,
               statusApiResponse: odexResponse,
             },
           },
@@ -691,7 +701,7 @@ router.post("/status", async (req, res) => {
 });
 
 // Amend e-SB API
-router.post("/amend", async (req, res) => {
+router.post("/amend", auditMiddleware("ODEX_ESB"), async (req, res) => {
   try {
     const { egmReqId, odexRefNo, bookNo, bnfCode, pyrCode, remarks, containers, attachments } = req.body;
     const refNo = odexRefNo || req.body.data?.odexRefNo || "ODEX_TEMP_REF";
@@ -732,11 +742,13 @@ router.post("/amend", async (req, res) => {
       amendPayload
     );
 
+    const queryFilter = req.body._id ? { _id: req.body._id } : { bookNo: bookNo, bnfCode: bnfCode };
+    const amendStatus = odexResponse?.odexRefNo ? "AMENDMENT REQUESTED" : (odexResponse?.business_validation === "FAIL" ? "AMENDMENT FAILED" : "AMENDMENT REQUESTED");
     await ESB.findOneAndUpdate(
-      { bookNo: bookNo, bnfCode: bnfCode },
+      queryFilter,
       {
         $set: {
-          status: "AMENDMENT REQUESTED",
+          status: amendStatus,
           amendmentRemarks: remarks,
           lastAmendmentResponse: odexResponse,
         },
@@ -808,7 +820,10 @@ router.get("/requests", async (req, res) => {
     }
 
     if (containerNo) {
-      filterQuery["egmRequestcntnrVoList.cntNo"] = { $regex: containerNo, $options: "i" };
+      filterQuery.$or = [
+        { "egmRequestcntnrVoList.cntNo": { $regex: containerNo, $options: "i" } },
+        { "containers.cntNo": { $regex: containerNo, $options: "i" } },
+      ];
     }
 
     if (bookNo) {
@@ -897,7 +912,7 @@ router.get("/requests/:esbId", async (req, res) => {
 });
 
 // Update e-SB request
-router.put("/requests/:esbId", async (req, res) => {
+router.put("/requests/:esbId", auditMiddleware("ODEX_ESB"), async (req, res) => {
   try {
     const { esbId } = req.params;
     const updateData = req.body;

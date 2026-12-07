@@ -5,6 +5,7 @@ import {
   NATURE_OF_CARGO_LOV,
   CARGO_TYPE_LOV,
   SHIPPING_LINE_LOV,
+  BOOKING_LOCATION_LOV,
   parseValidToDate,
 } from "../../utils/esbValidations";
 import { masterData } from "../../data/masterData";
@@ -82,9 +83,9 @@ const ESBHeaderSection = ({
     const rawLines =
       Array.isArray(shippingLines) && shippingLines.length > 0
         ? shippingLines.map((sl) => ({
-            value: sl.code || sl.bnfCode || sl.value,
-            label: `${sl.code || sl.bnfCode || sl.value} - ${sl.name || sl.bnfName || sl.label || sl.code}`,
-          }))
+          value: sl.code || sl.bnfCode || sl.value,
+          label: `${sl.code || sl.bnfCode || sl.value} - ${sl.name || sl.bnfName || sl.label || sl.code}`,
+        }))
         : SHIPPING_LINE_LOV;
 
     // Build combined list ensuring default LOVs (e.g. ARKU, MSCU) are available
@@ -271,6 +272,7 @@ const ESBHeaderSection = ({
                 onChange("locCode", val);
                 if (!formData.icdLocCode) onChange("icdLocCode", val);
                 if (!formData.portOfSBFiled) onChange("portOfSBFiled", val);
+                if (!formData.gatewayLocCode) onChange("gatewayLocCode", val);
               }}
             />
             {errors.locCode && <span className="error-text">{errors.locCode}</span>}
@@ -391,14 +393,14 @@ const ESBHeaderSection = ({
             <label>
               Booking Office Location {formData.bnfCode === "MSCU" && <span className="required">*</span>}
             </label>
-            <input
-              type="text"
-              className={`form-control ${errors.gatewayLocCode ? "error" : ""}`}
-              name="gatewayLocCode"
-              value={formData.gatewayLocCode || ""}
+            <CustomAutocomplete
+              variant="boxed"
+              options={BOOKING_LOCATION_LOV}
+              value={formData.gatewayLocCode || "4"}
+              placeholder="-- Select Office Location --"
               disabled={readOnly}
-              onChange={handleChange}
-              placeholder="Mandatory for MSC (e.g. INNSA1)"
+              error={!!errors.gatewayLocCode}
+              onChange={(val) => onChange("gatewayLocCode", val)}
             />
             {errors.gatewayLocCode && <span className="error-text">{errors.gatewayLocCode}</span>}
           </div>

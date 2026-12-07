@@ -31,6 +31,7 @@ import Form13ShippingBillSection from "./Form13ShippingBillSection";
 import Form13AttachmentSection from "./Form13AttachmentSection";
 
 import AppbarComponent from "../AppbarComponent";
+import useFormWorkTracker from "../../hooks/useFormWorkTracker";
 import {
   isFieldRequired,
   isFieldVisible,
@@ -189,6 +190,10 @@ const Form13 = () => {
   };
 
   const [formData, setFormData] = useState(initialFormData);
+  const { markSubmitted } = useFormWorkTracker({
+    module: "ODEX_Form13",
+    referenceNo: formData.odexRefNo || formData.bnNo || urlJobNo || jobNoSearch || "",
+  });
   const [isSaved, setIsSaved] = useState(false);
 
   // --- MERGE & UNMERGE CONTAINERS FOR MULTI-SHIPPING BILL SUPPORT ---
@@ -2516,6 +2521,7 @@ const Form13 = () => {
       const odexRefNo = respData.odexRefNo || respData.data?.odexRefNo || response.odexRefNo;
 
       if (odexRefNo) {
+        markSubmitted(odexRefNo || formData?.bnNo || urlJobNo || "");
         setSuccess(
           `Form 13 ${isEditMode ? "updated" : "submitted"} successfully! Reference No: ${odexRefNo}`
         );

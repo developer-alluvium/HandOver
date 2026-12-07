@@ -31,6 +31,7 @@ import autoTable from "jspdf-autotable";
 import ImagePreview from "../gallery/ImagePreview.jsx";
 import VGMDownload from "./VGMDownload.jsx";
 import { generateVGMPdf, EXPORTERS } from "../utils/VGMPdfGenerator.js";
+import useFormWorkTracker from "../hooks/useFormWorkTracker.js";
 
 
 // --- Helper Components ---
@@ -319,6 +320,10 @@ const VGMForm = ({
   }), [userData]);
 
   const [formValues, setFormValues] = useState(VGM_INITIAL_VALUES);
+  const { markSubmitted } = useFormWorkTracker({
+    module: "ODEX_VGM",
+    referenceNo: formValues.bookNo || formValues.cntnrNo || urlJobNo || jobNoSearch || "",
+  });
   // --- Initialize Formik ---
   const formik = useFormik({
     initialValues: formValues,
@@ -461,6 +466,7 @@ const VGMForm = ({
             });
           } else {
             // Case: Pure Success (Verified)
+            markSubmitted(payload.bookNo || payload.cntnrNo || "");
             enqueueSnackbar(
               isEditMode
                 ? "VGM Updated Successfully"
@@ -1106,6 +1112,7 @@ const VGMForm = ({
       // Interceptor handles extracting .data from { success: true, data: ... }
       // So if we get here without error, and have response.data, it's successful.
       if (response && response.status === 200) {
+        markSubmitted(payload.bookNo || payload.cntnrNo || "");
         enqueueSnackbar("VGM Saved as Draft", { variant: "success" });
 
         // transition to edit mode so subsequent "Submission" updates THIS record

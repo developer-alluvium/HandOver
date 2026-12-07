@@ -35,6 +35,7 @@ const TrackESB = () => {
   const [amendModalOpen, setAmendModalOpen] = useState(false);
   const [amendmentRemarks, setAmendmentRemarks] = useState("");
   const [amendLoading, setAmendLoading] = useState(false);
+  const [statusLoadingId, setStatusLoadingId] = useState(null);
 
   const fetchRequests = async () => {
     setLoading(true);
@@ -64,49 +65,27 @@ const TrackESB = () => {
   };
 
   const handleRefreshStatus = async (reqItem) => {
-    setLoading(true);
+    setStatusLoadingId(reqItem._id);
     setError("");
     setSuccess("");
     try {
       const res = await esbAPI.getESBStatus({
+        _id: reqItem._id,
         bookNo: reqItem.bookNo,
         bnfCode: reqItem.bnfCode,
         pyrCode: reqItem.pyrCode || userData?.pyrCode || "ODeX/MH/SHP/2503/00019",
         gatewayLocCode: reqItem.gatewayLocCode || reqItem.locCode || "INNSA1",
       });
 
+      const updatedStatus = res.data?.updatedStatus || res.data?.data?.iEgmRequestVo?.status || "SUCCESS";
       setSuccess(
-        `Live status updated: ${res.data?.updatedStatus || res.data?.data?.iEgmRequestVo?.status || "Success"}`
+        `Live status refreshed for Booking #${reqItem.bookNo}: ${updatedStatus}`
       );
       fetchRequests();
     } catch (err) {
       setError(err.message || "Failed to check status with ODeX.");
     } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleAmendDirect = async (reqItem) => {
-    setLoading(true);
-    setError("");
-    setSuccess("");
-    try {
-      await esbAPI.amendESB({
-        ...reqItem,
-        odexRefNo: reqItem.odexRefNo || "ODEX_TEMP_REF",
-        bookNo: reqItem.bookNo,
-        pyrCode: reqItem.pyrCode || userData?.pyrCode || "ODeX/MH/SHP/2503/00019",
-        bnfCode: reqItem.bnfCode,
-        remarks: `Updating Shipping Bill details for ${reqItem.bookNo}`,
-      });
-
-      setSuccess(`Shipping Bill Amendment request sent to ODeX for Booking #${reqItem.bookNo}!`);
-      setAmendModalOpen(false);
-      fetchRequests();
-    } catch (err) {
-      setError(err.message || "Failed to submit Shipping Bill amendment.");
-    } finally {
-      setLoading(false);
+      setStatusLoadingId(null);
     }
   };
 
@@ -118,7 +97,35 @@ const TrackESB = () => {
 
   const handleConfirmAmendment = async () => {
     if (!selectedRequest) return;
-    await handleAmendDirect(selectedRequest);
+    setAmendLoading(true);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await esbAPI.amendESB({
+        ...selectedRequest,
+        _id: selectedRequest._id,
+        odexRefNo: selectedRequest.odexRefNo || "ODEX_TEMP_REF",
+        bookNo: selectedRequest.bookNo,
+        pyrCode: selectedRequest.pyrCode || userData?.pyrCode || "ODeX/MH/SHP/2503/00019",
+        bnfCode: selectedRequest.bnfCode,
+        remarks: amendmentRemarks || `Updating Shipping Bill details for ${selectedRequest.bookNo}`,
+      });
+
+      const resData = res.data?.data || res.data || {};
+      if (resData.business_validation === "FAIL" || resData.schema_validation === "FAIL") {
+        const reason = resData.business_validations || resData.responseMessage || "Validation failed at ODeX";
+        setError(`Amendment Error: ${reason}`);
+      } else {
+        setSuccess(`Shipping Bill Amendment request sent to ODeX for Booking #${selectedRequest.bookNo}!`);
+      }
+
+      setAmendModalOpen(false);
+      fetchRequests();
+    } catch (err) {
+      setError(err.message || "Failed to submit Shipping Bill amendment.");
+    } finally {
+      setAmendLoading(false);
+    }
   };
 
   const renderBadge = (status) => {
@@ -159,7 +166,7 @@ const TrackESB = () => {
           <span>Search & Filter Declarations</span>
         </div>
 
-        <div className="form-grid">
+        <div className="header-form-grid" style={{ padding: "0.5rem 0" }}>
           <div className="form-group">
             <label>Booking No.</label>
             <input
@@ -188,27 +195,36 @@ const TrackESB = () => {
               variant="boxed"
               options={[
                 { value: "", label: "All Statuses" },
+                { value: "SAVED", label: "SAVED (Draft)" },
                 { value: "SUBMITTED", label: "SUBMITTED" },
+                { value: "FAILED", label: "FAILED" },
                 { value: "VERIFIED", label: "VERIFIED" },
                 { value: "CONFIRMED", label: "CONFIRMED" },
                 { value: "REJECTED", label: "REJECTED" },
-                { value: "AMENDMENT", label: "AMENDMENT REQUESTED" },
+                { value: "AMENDMENT REQUESTED", label: "AMENDMENT REQUESTED" },
               ]}
               value={filters.status}
               onChange={(val) => handleFilterChange("status", val)}
               placeholder="All Statuses"
             />
           </div>
+        </div>
 
-          <div className="form-group" style={{ justifyContent: "flex-end" }}>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={fetchRequests}
-            >
-              Apply Filter
-            </button>
-          </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem", marginTop: "0.5rem" }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setFilters({ status: "", bookNo: "", containerNo: "", page: 1, limit: 10 })}
+          >
+            Clear Filters
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={fetchRequests}
+          >
+            Apply Filter
+          </button>
         </div>
       </div>
 
@@ -264,7 +280,7 @@ const TrackESB = () => {
                   <tr key={req._id}>
                     <td>{new Date(req.createdAt).toLocaleDateString()}</td>
                     <td>
-                      <strong style={{ color: "#1e3a8a" }}>
+                      <strong style={{ color: req.odexRefNo ? "#1e3a8a" : "#64748b" }}>
                         {req.odexRefNo || "Pending Ref"}
                       </strong>
                     </td>
@@ -281,7 +297,7 @@ const TrackESB = () => {
                     </td>
                     <td>{renderBadge(req.status)}</td>
                     <td style={{ textAlign: "center" }}>
-                      <div style={{ display: "flex", gap: "0.35rem", justifyContent: "center" }}>
+                      <div style={{ display: "flex", gap: "0.35rem", justifyContent: "center", flexWrap: "wrap" }}>
                         <button
                           type="button"
                           className="btn btn-outline btn-sm"
@@ -297,9 +313,10 @@ const TrackESB = () => {
                           type="button"
                           className="btn btn-secondary btn-sm"
                           title="Refresh ODeX Status"
+                          disabled={statusLoadingId === req._id}
                           onClick={() => handleRefreshStatus(req)}
                         >
-                          Status
+                          {statusLoadingId === req._id ? "Checking..." : "Status"}
                         </button>
                         <button
                           type="button"
@@ -313,7 +330,7 @@ const TrackESB = () => {
                           type="button"
                           className="btn btn-warning btn-sm"
                           title="Submit Amendment API to ODeX"
-                          onClick={() => handleAmendDirect(req)}
+                          onClick={() => handleOpenAmendment(req)}
                         >
                           Amend
                         </button>
@@ -351,36 +368,66 @@ const TrackESB = () => {
 
       {/* View Details Modal */}
       {viewModalOpen && selectedRequest && (
-        <div className="modal-backdrop">
-          <div className="modal-dialog">
+        <div className="modal-overlay" onClick={() => setViewModalOpen(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "750px" }}>
             <div className="modal-header">
-              <h3>e-SB Declaration Details</h3>
+              <h3>e-SB Declaration Details: {selectedRequest.bookNo}</h3>
               <button className="close-btn" onClick={() => setViewModalOpen(false)}>
                 &times;
               </button>
             </div>
-            <div className="modal-body">
-              <div className="form-grid" style={{ marginBottom: "1rem" }}>
+            <div className="modal-body" style={{ maxHeight: "75vh", overflowY: "auto" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.75rem", marginBottom: "1rem" }}>
                 <div>
-                  <small style={{ color: "#64748b" }}>ODeX Ref No</small>
-                  <div><strong>{selectedRequest.odexRefNo || "-"}</strong></div>
+                  <small style={{ color: "#64748b", display: "block" }}>CURRENT STATUS</small>
+                  <div>{renderBadge(selectedRequest.status)}</div>
                 </div>
                 <div>
-                  <small style={{ color: "#64748b" }}>Booking No</small>
-                  <div><strong>{selectedRequest.bookNo}</strong></div>
+                  <small style={{ color: "#64748b", display: "block" }}>ODeX REF NO</small>
+                  <strong style={{ color: "#1e3a8a" }}>{selectedRequest.odexRefNo || "PENDING"}</strong>
                 </div>
                 <div>
-                  <small style={{ color: "#64748b" }}>BL No</small>
-                  <div><strong>{selectedRequest.blNo}</strong></div>
+                  <small style={{ color: "#64748b", display: "block" }}>SHIPPING LINE</small>
+                  <strong>{selectedRequest.bnfCode}</strong>
                 </div>
                 <div>
-                  <small style={{ color: "#64748b" }}>Shipping Line</small>
-                  <div><strong>{selectedRequest.bnfCode}</strong></div>
+                  <small style={{ color: "#64748b", display: "block" }}>BOOKING NO</small>
+                  <strong>{selectedRequest.bookNo}</strong>
+                </div>
+                <div>
+                  <small style={{ color: "#64748b", display: "block" }}>BL NO</small>
+                  <strong>{selectedRequest.blNo}</strong>
+                </div>
+                <div>
+                  <small style={{ color: "#64748b", display: "block" }}>VESSEL / VIA</small>
+                  <strong>{selectedRequest.vesselNm} / {selectedRequest.viaNo}</strong>
+                </div>
+                <div>
+                  <small style={{ color: "#64748b", display: "block" }}>SEA PORT CODE</small>
+                  <strong>{selectedRequest.locCode || "-"}</strong>
+                </div>
+                <div>
+                  <small style={{ color: "#64748b", display: "block" }}>BOOKING ORIGIN</small>
+                  <strong>{selectedRequest.icdLocCode || "-"}</strong>
+                </div>
+                <div>
+                  <small style={{ color: "#64748b", display: "block" }}>SB PROCESSED LOCATION</small>
+                  <strong>{selectedRequest.portOfSBFiled || "-"}</strong>
                 </div>
               </div>
 
+              {/* ODeX Response Error details if failed */}
+              {selectedRequest.apiResponse && (selectedRequest.apiResponse.business_validation === "FAIL" || selectedRequest.status === "FAILED") && (
+                <div style={{ background: "#fee2e2", border: "1px solid #ef4444", borderRadius: "4px", padding: "0.75rem", marginBottom: "1rem" }}>
+                  <strong style={{ color: "#991b1b", display: "block", marginBottom: "0.25rem" }}>ODeX Rejection / Error Message:</strong>
+                  <span style={{ color: "#7f1d1d", fontSize: "12.5px" }}>
+                    {selectedRequest.apiResponse.business_validations || selectedRequest.apiResponse.responseMessage || JSON.stringify(selectedRequest.apiResponse)}
+                  </span>
+                </div>
+              )}
+
               <h4 style={{ margin: "1rem 0 0.5rem 0", color: "#1e3a8a" }}>
-                Container List ({(selectedRequest.egmRequestcntnrVoList || selectedRequest.containers || []).length})
+                Containers ({(selectedRequest.egmRequestcntnrVoList || selectedRequest.containers || []).length})
               </h4>
               <div className="table-responsive">
                 <table className="esb-table">
@@ -388,8 +435,10 @@ const TrackESB = () => {
                     <tr>
                       <th>Container No</th>
                       <th>SB No & Date</th>
+                      <th>SB Type</th>
                       <th>Exporter</th>
                       <th>Gross Wt</th>
+                      <th>Net Wt</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -398,8 +447,10 @@ const TrackESB = () => {
                         <tr key={idx}>
                           <td><strong>{cnt.cntNo}</strong></td>
                           <td>{cnt.shipBillNo} ({cnt.shipBillDt})</td>
+                          <td>{cnt.shipBillTp || "DFS"}</td>
                           <td>{cnt.exporterNm}</td>
                           <td>{cnt.grossWt} KG</td>
+                          <td>{cnt.cargoWt} KG</td>
                         </tr>
                       )
                     )}
@@ -415,6 +466,16 @@ const TrackESB = () => {
               >
                 Close
               </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setViewModalOpen(false);
+                  navigate("/esb", { state: { editData: selectedRequest } });
+                }}
+              >
+                Edit in Form
+              </button>
             </div>
           </div>
         </div>
@@ -422,8 +483,8 @@ const TrackESB = () => {
 
       {/* Amendment Modal */}
       {amendModalOpen && selectedRequest && (
-        <div className="modal-backdrop">
-          <div className="modal-dialog">
+        <div className="modal-overlay" onClick={() => setAmendModalOpen(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "520px" }}>
             <div className="modal-header">
               <h3>Request Shipping Bill Amendment</h3>
               <button className="close-btn" onClick={() => setAmendModalOpen(false)}>
@@ -432,13 +493,14 @@ const TrackESB = () => {
             </div>
             <div className="modal-body">
               <p style={{ margin: "0 0 1rem 0", color: "#64748b" }}>
-                Initiate an official Shipping Bill Amendment request to ODeX and Shipping Line for Booking #{selectedRequest.bookNo}.
+                Initiate a Shipping Bill Amendment request to ODeX for Booking #{selectedRequest.bookNo}.
               </p>
               <div className="form-group">
                 <label>Amendment Reason / Remarks *</label>
                 <textarea
                   rows={3}
                   className="form-control"
+                  style={{ height: "auto", minHeight: "80px" }}
                   value={amendmentRemarks}
                   onChange={(e) => setAmendmentRemarks(e.target.value)}
                 />

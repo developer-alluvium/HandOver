@@ -4,6 +4,7 @@ import Form13 from "../models/Form13.js";
 import axios from "axios";
 import config from "../config.js";
 import { validateShipperDetails } from "../controllers/masterDataController.js";
+import auditMiddleware from "../middleware/auditTrail.js";
 
 const router = express.Router();
 
@@ -306,7 +307,7 @@ router.post("/fetch-document", async (req, res) => {
 // Submit Form 13 - Calls actual ODeX API
 // Submit Form 13 - Calls actual ODeX API
 // server/routes/form13.js - Update the submit endpoint
-router.post("/submit", async (req, res) => {
+router.post("/submit", auditMiddleware("ODEX_Form13"), async (req, res) => {
   try {
     const formData = req.body;
     const { skipOdex = false } = formData;
@@ -563,7 +564,7 @@ router.post("/status", async (req, res) => {
 });
 
 // Cancel Form 13 - Calls actual ODeX API
-router.post("/cancel", async (req, res) => {
+router.post("/cancel", auditMiddleware("ODEX_Form13"), async (req, res) => {
   try {
     const { odexRefNo, form13ReqCntnrVoList } = req.body;
 
@@ -761,7 +762,7 @@ router.get("/requests/:f13Id", async (req, res) => {
 });
 
 // Update Form 13 request and retrigger API
-router.put("/requests/:f13Id", async (req, res) => {
+router.put("/requests/:f13Id", auditMiddleware("ODEX_Form13"), async (req, res) => {
   try {
     const { f13Id } = req.params;
     const updateData = req.body;

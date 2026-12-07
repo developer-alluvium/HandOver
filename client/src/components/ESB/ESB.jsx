@@ -7,6 +7,7 @@ import ESBHeaderSection from "./ESBHeaderSection";
 import ESBContainerSection from "./ESBContainerSection";
 import ESBAttachmentSection from "./ESBAttachmentSection";
 import AppbarComponent from "../AppbarComponent";
+import useFormWorkTracker from "../../hooks/useFormWorkTracker";
 import {
   validateESBHeader,
   validateESBContainer,
@@ -51,7 +52,7 @@ const ESB = () => {
     isHBLInvolved: "N",
     icdLocCode: location.state?.presetLocId || "INNSA1",
     portOfSBFiled: location.state?.presetLocId || "INNSA1",
-    gatewayLocCode: "INNSA1",
+    gatewayLocCode: location.state?.presetLocId || "INNSA1",
     vesselNm: "",
     viaNo: "",
     cntStatus: "FCL",
@@ -91,6 +92,10 @@ const ESB = () => {
   };
 
   const [formData, setFormData] = useState(initialFormData);
+  const { markSubmitted } = useFormWorkTracker({
+    module: "ODEX_ESB",
+    referenceNo: formData.bookNo || formData.blNo || urlJobNo || jobNoSearch || "",
+  });
 
   // Prefill formData when navigating from TrackESB for edit or amendment
   useEffect(() => {
@@ -107,7 +112,7 @@ const ESB = () => {
         isHBLInvolved: edit.isHBLInvolved || "N",
         icdLocCode: edit.icdLocCode || edit.locCode || "INNSA1",
         portOfSBFiled: edit.portOfSBFiled || edit.locCode || "INNSA1",
-        gatewayLocCode: edit.gatewayLocCode || "INNSA1",
+        gatewayLocCode: edit.gatewayLocCode || edit.locCode || "INNSA1",
         vesselNm: edit.vesselNm || "",
         viaNo: edit.viaNo || "",
         cntStatus: edit.cntStatus || "FCL",
@@ -225,31 +230,62 @@ const ESB = () => {
           return "";
         };
 
-        // 1. Port / Location resolution
-        const rawPort = getField(job, "port_of_loading", "custom_house", "portOfLoading") || "";
-        let resolvedLoc = "INNSA1";
-        const uPort = String(rawPort).toUpperCase();
-        if (uPort.includes("INNSA") || uPort.includes("NHAVA") || uPort.includes("JNPT")) {
-          resolvedLoc = "INNSA1";
-        } else if (uPort.includes("INMUN") || uPort.includes("MUNDRA")) {
-          resolvedLoc = "INMUN1";
-        } else if (uPort.includes("INHZA") || uPort.includes("HAZIRA")) {
-          resolvedLoc = "INHZA1";
-        } else if (uPort.includes("INPAV") || uPort.includes("PIPAVAV")) {
-          resolvedLoc = "INPAV1";
-        } else if (uPort.includes("INMAA") || uPort.includes("CHENNAI")) {
-          resolvedLoc = "INMAA1";
-        } else if (uPort.includes("INTUT") || uPort.includes("TUTICORIN")) {
-          resolvedLoc = "INTUT1";
-        } else if (uPort.includes("INCCU") || uPort.includes("KOLKATA")) {
-          resolvedLoc = "INCCU1";
-        } else if (uPort.includes("INKAT") || uPort.includes("KATTUPALLI")) {
-          resolvedLoc = "INKAT1";
-        } else if (uPort.includes("INVTZ") || uPort.includes("VISAKHAPATNAM")) {
-          resolvedLoc = "INVTZ1";
-        } else if (rawPort.trim().length > 0) {
-          resolvedLoc = rawPort.trim();
-        }
+        // 1. Port / Location and Custom House resolution helper
+        const resolveLocationCode = (inputVal, defaultFallback = "") => {
+          if (!inputVal) return defaultFallback;
+          const str = String(inputVal).trim();
+          const u = str.toUpperCase();
+
+          // Direct 6-character port/ICD code check (e.g. INMUN1, INSAU6, INSND6, INJKA6)
+          const matchCode = u.match(/\b(IN[A-Z0-9]{4})\b/);
+          if (matchCode) return matchCode[1];
+
+          // Known ICDs / Custom Houses
+          if (u.includes("THAR") || (u.includes("SANAND") && u.includes("THAR"))) return "INSAU6";
+          if (u.includes("SANAND")) return "INSND6";
+          if (u.includes("SACHANA")) return "INJKA6";
+          if (u.includes("VIROCHAN")) return "INVCN6";
+          if (u.includes("SABARMATI") || u.includes("KHODIYAR")) return "INSBI6";
+          if (u.includes("VIRAMGAM")) return "INVGR6";
+          if (u.includes("ANKLESHWAR")) return "INAKV6";
+          if (u.includes("VARNAMA")) return "INVRM6";
+          if (u.includes("BARODA") || u.includes("DASRATH") || u.includes("VADODARA")) return "INBRC6";
+          if (u.includes("TUMB") || u.includes("VALSAD")) return "INSAJ6";
+          if (u.includes("DAHEJ")) return "INDAH6";
+          if (u.includes("MORBI")) return "INWDH6";
+          if (u.includes("TUGHLAKABAD") || u.includes("TKD")) return "INTKD6";
+          if (u.includes("DADRI")) return "INDER6";
+          if (u.includes("PATPARGANJ")) return "INPPG6";
+          if (u.includes("MORADABAD")) return "INMBD6";
+          if (u.includes("JAIPUR")) return "INJAI6";
+          if (u.includes("AHMEDABAD AIR") || u.includes("AMD AIR")) return "INAMD4";
+
+          // Sea Ports
+          if (u.includes("INMUN") || u.includes("MUNDRA")) return "INMUN1";
+          if (u.includes("INNSA") || u.includes("NHAVA") || u.includes("JNPT")) return "INNSA1";
+          if (u.includes("INHZA") || u.includes("HAZIRA")) return "INHZA1";
+          if (u.includes("INPAV") || u.includes("PIPAVAV")) return "INPAV1";
+          if (u.includes("INMAA") || u.includes("CHENNAI")) return "INMAA1";
+          if (u.includes("INTUT") || u.includes("TUTICORIN")) return "INTUT1";
+          if (u.includes("INCCU") || u.includes("KOLKATA")) return "INCCU1";
+          if (u.includes("INKAT") || u.includes("KATTUPALLI")) return "INKAT1";
+          if (u.includes("INVTZ") || u.includes("VISAKHAPATNAM")) return "INVTZ1";
+          if (u.includes("INIXY") || u.includes("KANDLA")) return "INIXY1";
+          if (u.includes("INCOK") || u.includes("COCHIN")) return "INCOK1";
+
+          return defaultFallback || (str.length >= 5 && str.length <= 6 ? u : "INNSA1");
+        };
+
+        const rawLoadingPort = getField(job, "port_of_loading", "portOfLoading") || "";
+        const rawCustomHouse = getField(job, "custom_house", "customHouse") || "";
+
+        // Sea / Gateway Port: derived from port_of_loading
+        const resolvedGatewayPort = resolveLocationCode(rawLoadingPort, "INMUN1");
+
+        // Custom House / ICD Origin: derived primarily from custom_house (e.g. ICD SANAND -> INSND6)
+        const resolvedIcdOrigin = resolveLocationCode(rawCustomHouse, resolvedGatewayPort);
+
+        const resolvedLoc = resolvedGatewayPort;
 
         // 2. Shipping Line (bnfCode)
         const lineOptions =
@@ -404,7 +440,7 @@ const ESB = () => {
               shipBillDt: sbDateFormatted || getField(c, "shipBillDt", "shippingBillDt") || "",
               leoDt: formatToDDMMYYYY(getField(c, "leoDt", "leoDate")),
               pcinNo: pcinVal,
-              pol: resolvedLoc,
+              pol: resolvedIcdOrigin || resolvedLoc,
               pod: fpod,
               grossWt: String(getField(c, "grossWeight", "vgmWtInvoice", "totWt") || ""),
               cargoWt: String(cNetWt),
@@ -430,7 +466,7 @@ const ESB = () => {
               shipBillDt: sbDateFormatted || "",
               leoDt: "",
               pcinNo: pcinVal,
-              pol: resolvedLoc,
+              pol: resolvedIcdOrigin || resolvedLoc,
               pod: fpod,
               grossWt: "",
               cargoWt: String(exportNetWt || ""),
@@ -453,8 +489,9 @@ const ESB = () => {
         setFormData((prev) => ({
           ...prev,
           locCode: resolvedLoc,
-          icdLocCode: resolvedLoc,
-          portOfSBFiled: resolvedLoc,
+          icdLocCode: resolvedIcdOrigin || resolvedLoc,
+          portOfSBFiled: resolvedIcdOrigin || resolvedLoc,
+          gatewayLocCode: resolvedLoc || prev.gatewayLocCode,
           bnfCode: matchedBnf || prev.bnfCode,
           bookLine: matchedBnf || prev.bookLine || prev.bnfCode,
           bookNo: bNo,
@@ -492,10 +529,10 @@ const ESB = () => {
   const handleHeaderChange = (name, value) => {
     setFormData((prev) => {
       const updated = { ...prev, [name]: value };
-      if (name === "locCode" || name === "portOfSBFiled") {
+      if (name === "portOfSBFiled" || name === "icdLocCode" || name === "locCode") {
         updated.containers = prev.containers.map((c) => ({
           ...c,
-          pol: c.pol || value,
+          pol: value,
         }));
       }
       if (name === "pod") {
@@ -701,20 +738,24 @@ const ESB = () => {
       }
     }
 
+    const sbProcessedLoc = cleanPortCode(formData.portOfSBFiled || formData.locCode, headerPol);
+    const bookingOriginLoc = cleanPortCode(formData.icdLocCode || formData.portOfSBFiled || formData.locCode, headerPol);
+    const bookingOfficeLoc = cleanPortCode(formData.gatewayLocCode || formData.locCode, headerPol);
+
     const egmRequestVo = {
       locCode: headerPol,
       portCode: headerPol,
-      icdLocCode: cleanPortCode(formData.icdLocCode, headerPol),
+      icdLocCode: bookingOriginLoc,
       odexRefNo: "",
       hashKey: "",
       pyrCode: formData.pyrCode || "",
-      gatewayLocCode: cleanPortCode(formData.gatewayLocCode || formData.locCode, headerPol),
+      gatewayLocCode: bookingOfficeLoc,
       bnfCode: (formData.bnfCode || "HLCU").toUpperCase().trim(),
       vesselNm: formData.vesselNm || "HYUNDAI OAKLAND",
       viaNo: formData.viaNo || "F777",
       cntStatus: formData.cntStatus || "FCL",
       natureOfCargo: formData.natureOfCargo || "C",
-      portOfSBFiled: headerPol,
+      portOfSBFiled: sbProcessedLoc,
       pod: headerPod,
       blNo: cleanBlNo(formData.blNo),
       bookNo: (formData.bookNo || "").trim(),
@@ -773,6 +814,7 @@ const ESB = () => {
     try {
       const payload = preparePayload(true);
       await esbAPI.submitESB(payload);
+      markSubmitted(payload.bookNo || payload.blNo || "");
       setIsSaved(true);
       setSuccess("Form data saved to database successfully as draft.");
     } catch (err) {
@@ -808,8 +850,10 @@ const ESB = () => {
       }
 
       if (refNo) {
+        markSubmitted(refNo);
         setSuccess(`Shipping Bill submitted successfully! ODeX Reference No: ${refNo}`);
       } else {
+        markSubmitted(payload.bookNo || payload.blNo || "");
         setSuccess("Shipping Bill submitted successfully to ODeX!");
       }
 
