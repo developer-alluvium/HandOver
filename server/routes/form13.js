@@ -5,6 +5,7 @@ import axios from "axios";
 import config from "../config.js";
 import { validateShipperDetails } from "../controllers/masterDataController.js";
 import auditMiddleware from "../middleware/auditTrail.js";
+import { fetchDocumentBase64 } from "../utils/fetchDocumentHelper.js";
 
 const router = express.Router();
 
@@ -273,31 +274,11 @@ router.post("/pod-master", async (req, res) => {
 // Fetch external document and return base64
 router.post("/fetch-document", async (req, res) => {
   try {
-    const { url } = req.body;
-    if (!url) {
-      return res.status(400).json({ success: false, error: "URL is required" });
-    }
-
-    const response = await axios.get(url, {
-      responseType: "arraybuffer",
-      timeout: 20000,
-    });
-
-    const buffer = Buffer.from(response.data);
-    const base64 = buffer.toString("base64");
-    const contentType = response.headers["content-type"] || "application/pdf";
-
-    res.json({
-      success: true,
-      data: {
-        base64,
-        contentType,
-        size: buffer.length,
-      },
-    });
+    const data = await fetchDocumentBase64(req.body?.url);
+    res.json({ success: true, data });
   } catch (err) {
     console.error("Error fetching external document:", err.message);
-    res.status(500).json({
+    res.status(err.statusCode || 500).json({
       success: false,
       error: "Failed to fetch document: " + err.message,
     });

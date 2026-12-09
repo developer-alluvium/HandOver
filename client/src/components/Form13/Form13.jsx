@@ -1,6 +1,6 @@
 // src/components/Form13/Form13.jsx
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Container,
   Box,
@@ -48,6 +48,10 @@ import {
   getRequiredAttachments as fetchRequiredAttachments,
   parseValidToDate
 } from "../../utils/form13Validations";
+import {
+  collectEximDocumentsForForm13,
+  fetchEximDocsForCodes,
+} from "../../utils/eximDocumentFetcher";
 import "../../styles/Form13.scss";
 
 const Form13 = () => {
@@ -56,6 +60,7 @@ const Form13 = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [missingDocsWarning, setMissingDocsWarning] = useState("");
   const [validationErrors, setValidationErrors] = useState({});
   const [showCopyPopup, setShowCopyPopup] = useState(false);
   const [previousEntry, setPreviousEntry] = useState(null);
@@ -68,6 +73,9 @@ const Form13 = () => {
   // Job Search State
   const [jobNoSearch, setJobNoSearch] = useState("");
   const [loadingJob, setLoadingJob] = useState(false);
+  const [eximJobVersion, setEximJobVersion] = useState(0);
+  const eximDocUrlsRef = useRef({});
+  const eximUrlCacheRef = useRef(new Map());
 
   // Master Data States
   const [vessels, setVessels] = useState([]);
@@ -377,6 +385,118 @@ const Form13 = () => {
   useEffect(() => {
     loadMasterData();
   }, []);
+
+  const containersVgmSig = (formData.containers || [])
+    .map((c) => c.vgmViaODeX || "N")
+    .join(",");
+
+  // Keep auto-fetched Form 13 attachments strictly synced to mandatory requirements
+  useEffect(() => {
+    const mandatoryList = fetchRequiredAttachments(formData).filter((r) => r.required);
+    const mandatoryCodes = new Set(mandatoryList.map((r) => r.code));
+
+    const currentAtts = formData.attachments || [];
+    const currentNonAutoOrStillMandatory = currentAtts.filter((att) => {
+      const code = att.attTitle || att.title;
+      return !att.isAutoFetched || mandatoryCodes.has(code);
+    });
+
+    const presentCodes = new Set(
+      currentNonAutoOrStillMandatory
+        .filter((att) => att.attData || att.attNm || att instanceof Blob)
+        .map((att) => att.attTitle || att.title)
+    );
+
+    const docUrlMap = eximDocUrlsRef.current || {};
+    const missingMandatoryCodes = mandatoryList
+      .map((r) => r.code)
+      .filter((code) => !presentCodes.has(code) && (docUrlMap[code] || []).length > 0);
+
+    const hasRemovedAuto = currentNonAutoOrStillMandatory.length !== currentAtts.length;
+    if (!hasRemovedAuto && missingMandatoryCodes.length === 0) return;
+
+    let cancelled = false;
+    const syncMandatory = async () => {
+      let newlyFetched = [];
+      if (missingMandatoryCodes.length > 0) {
+        newlyFetched = await fetchEximDocsForCodes({
+          codes: missingMandatoryCodes,
+          urlMap: docUrlMap,
+          fetchDocumentFn: form13API.fetchDocument,
+          urlCache: eximUrlCacheRef.current,
+        });
+      }
+      if (cancelled) return;
+
+      setFormData((prev) => {
+        const latestMandatory = new Set(
+          fetchRequiredAttachments(prev)
+            .filter((r) => r.required)
+            .map((r) => r.code)
+        );
+        const retained = (prev.attachments || []).filter((att) => {
+          const code = att.attTitle || att.title;
+          return !att.isAutoFetched || latestMandatory.has(code);
+        });
+        const retainedCodes = new Set(retained.map((att) => att.attTitle || att.title));
+        const additions = newlyFetched.filter(
+          (att) => latestMandatory.has(att.attTitle) && !retainedCodes.has(att.attTitle)
+        );
+        if (retained.length === (prev.attachments || []).length && additions.length === 0) {
+          return prev;
+        }
+        return {
+          ...prev,
+          attachments: [...retained, ...additions],
+        };
+      });
+    };
+
+    syncMandatory();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    formData.locId,
+    formData.origin,
+    formData.cargoTp,
+    formData.bnfCode,
+    formData.cntnrStatus,
+    containersVgmSig,
+  ]);
+
+  // Show/clear 'Missing in Exim' alert dynamically after job search
+  useEffect(() => {
+    if (eximJobVersion === 0) {
+      setMissingDocsWarning("");
+      return;
+    }
+    const attachedCodes = new Set(
+      (formData.attachments || [])
+        .filter((att) => att.attData || att instanceof Blob)
+        .map((att) => att.attTitle || att.title)
+    );
+    const missing = fetchRequiredAttachments(formData).filter(
+      (req) => req.required && !attachedCodes.has(req.code)
+    );
+    if (missing.length > 0) {
+      const labels = missing.map((m) => `${m.name || m.code} (${m.code})`).join(", ");
+      setMissingDocsWarning(
+        `Missing in Exim Export: ${labels}. Please upload these mandatory PDF document(s) manually in Attachment Details before submitting to ODeX.`
+      );
+    } else {
+      setMissingDocsWarning("");
+    }
+  }, [
+    formData.locId,
+    formData.origin,
+    formData.cargoTp,
+    formData.bnfCode,
+    formData.cntnrStatus,
+    formData.attachments,
+    containersVgmSig,
+    eximJobVersion,
+  ]);
 
   // Handle Job No from URL parameters
   useEffect(() => {
@@ -808,170 +928,68 @@ const Form13 = () => {
           resolvedLocId = "INVTZ1";
         }
 
-        // 10. Attachments discovery and auto-loading from export job
-        const docMappings = [];
-
-        const pickUrl = (val) => {
-          if (!val) return "";
-          if (Array.isArray(val) && val.length > 0) {
-            const item = val[0];
-            return typeof item === "string" ? item : (item.url || item.fileUrl || "");
-          }
-          if (typeof val === "string") return val;
-          return val.url || val.fileUrl || "";
-        };
-
-        const cleanFileName = (rawName, fallback) => {
-          if (!rawName) return fallback;
-          let name = String(rawName).trim();
-          name = name.replace(/^\d{10,14}[-_]/, "");
-          name = name.replace(/[-_]\d{10,14}/, "");
-          return name.toLowerCase().endsWith(".pdf") ? name : `${name}.pdf`;
-        };
-
-        const statusDet = job.operations?.[0]?.statusDetails?.[0] || {};
-
-        // Booking Copy
-        const bcUrl = pickUrl(job.booking_copy) || pickUrl(statusDet.booking_copy);
-        if (bcUrl) {
-          const rawName = bcUrl.split("/").pop().split("?")[0];
-          docMappings.push({ title: "BOOKING_COPY", url: bcUrl, name: cleanFileName(rawName, "booking_copy.pdf") });
-        }
-
-        // Invoice
-        let invoiceUrl = "";
-        let invoiceName = "invoice.pdf";
-        if (Array.isArray(job.eSanchitDocuments)) {
-          const invDoc = job.eSanchitDocuments.find(d => d.documentType === "331000" || /invoice|inv/i.test(d.icegateFilename || ""));
-          if (invDoc && invDoc.fileUrl) {
-            invoiceUrl = invDoc.fileUrl;
-            invoiceName = cleanFileName(invDoc.icegateFilename, "invoice.pdf");
-          }
-        }
-        if (!invoiceUrl && statusDet.invoiceUpload) {
-          invoiceUrl = pickUrl(statusDet.invoiceUpload);
-          if (invoiceUrl) invoiceName = cleanFileName(invoiceUrl.split("/").pop().split("?")[0], "invoice.pdf");
-        }
-        if (invoiceUrl) {
-          docMappings.push({ title: "INVOICE", url: invoiceUrl, name: invoiceName });
-        }
-
-        // Packing List
-        let plUrl = "";
-        let plName = "packing_list.pdf";
-        if (Array.isArray(job.eSanchitDocuments)) {
-          const plDoc = job.eSanchitDocuments.find(d => d.documentType === "271000" || /pack/i.test(d.icegateFilename || ""));
-          if (plDoc && plDoc.fileUrl) {
-            plUrl = plDoc.fileUrl;
-            plName = cleanFileName(plDoc.icegateFilename, "packing_list.pdf");
-          }
-        }
-        if (!plUrl && statusDet.packingListUpload) {
-          plUrl = pickUrl(statusDet.packingListUpload);
-          if (plUrl) plName = cleanFileName(plUrl.split("/").pop().split("?")[0], "packing_list.pdf");
-        }
-        if (plUrl) {
-          docMappings.push({ title: "PACK_LIST", url: plUrl, name: plName });
-        }
-
-        // Shipping Bill / LEO
-        const leoUrl = pickUrl(statusDet.leoUpload);
-        if (leoUrl) {
-          const rawName = leoUrl.split("/").pop().split("?")[0];
-          docMappings.push({ title: "SHIP_BILL", url: leoUrl, name: cleanFileName(rawName, "shipping_bill_leo.pdf") });
-        }
-
-        // VGM Annexure 1
-        const vgmUrl = pickUrl(statusDet.manualVgmUpload) || pickUrl(statusDet.odexVgmUpload);
-        if (vgmUrl) {
-          const rawName = vgmUrl.split("/").pop().split("?")[0];
-          docMappings.push({ title: "VGM_ANXR1", url: vgmUrl, name: cleanFileName(rawName, "vgm_annexure1.pdf") });
-        }
-
-        // Container Load Plan
-        const clpUrl = pickUrl(statusDet.clpUpload);
-        if (clpUrl) {
-          const rawName = clpUrl.split("/").pop().split("?")[0];
-          docMappings.push({ title: "CNTNR_LOAD_PLAN", url: clpUrl, name: cleanFileName(rawName, "container_load_plan.pdf") });
-        }
-
-        // Gate Pass
-        const gpUrl = pickUrl(statusDet.eGatePassUpload);
-        if (gpUrl) {
-          const rawName = gpUrl.split("/").pop().split("?")[0];
-          docMappings.push({ title: "GATE_PASS", url: gpUrl, name: cleanFileName(rawName, "gate_pass.pdf") });
-        }
-
-        // Shipping Instruction Copy (SI_COPY - mandatory for HLCU / DEALP)
-        const siUrl = pickUrl(statusDet.shippingInstructionsUpload) || pickUrl(job.shippingInstructionsUpload);
-        if (siUrl) {
-          const rawName = siUrl.split("/").pop().split("?")[0];
-          docMappings.push({ title: "SI_COPY", url: siUrl, name: cleanFileName(rawName, "shipping_instruction.pdf") });
-        }
-
-        // Fetch documents as base64 in parallel
-        let fetchedAttachments = [];
-        if (docMappings.length > 0) {
-          const results = await Promise.allSettled(
-            docMappings.map(async (doc) => {
-              const res = await form13API.fetchDocument(doc.url);
-              if (res?.data?.data?.base64) {
-                return {
-                  title: doc.title,
-                  attTitle: doc.title,
-                  name: doc.name,
-                  attNm: doc.name,
-                  attData: res.data.data.base64,
-                  fileUrl: doc.url,
-                  attReqId: "",
-                };
-              }
-              return null;
-            })
-          );
-
-          fetchedAttachments = results
-            .filter(r => r.status === "fulfilled" && r.value)
-            .map(r => r.value);
-
-          // If Booking Copy is present, also auto-populate Delivery Order copy
-          const bcAtt = fetchedAttachments.find(a => a.title === "BOOKING_COPY");
-          if (bcAtt) {
-            fetchedAttachments.push({
-              ...bcAtt,
-              title: "DLVRY_ORDER",
-              attTitle: "DLVRY_ORDER",
-              name: bcAtt.name.replace(/^booking_copy/i, "delivery_order"),
-              attNm: bcAtt.attNm.replace(/^booking_copy/i, "delivery_order"),
-            });
-          }
-        }
-
-        setFormData(prev => ({
-          ...prev,
-          bnfCode: foundLineId || prev.bnfCode,
+        // 10. Attachments discovery and mandatory-only auto-loading from export job
+        const resolvedCargoTp = getField(job, "cargoTp", "cargo_type") || "GEN";
+        const targetContext = {
+          ...formData,
+          bnfCode: foundLineId || formData.bnfCode,
           locId: resolvedLocId,
-          vesselNm: job.vessel_name || job.vessel || prev.vesselNm,
-          bookNo: bNo || prev.bookNo,
-          shpInstructNo: bNo || prev.shpInstructNo,
-          pod: resolvedPodCode || prev.pod,
-          fpod: "", // Operator will manually enter FPOD (no auto-fill)
-          cargoTp: getField(job, "cargoTp", "cargo_type") || "GEN",
-          cargoDesc: resolvedCargoDesc || prev.cargoDesc,
-          origin: resolvedOrigin || prev.origin,
-          emailId: userEmail,
-          mobileNo: defaultMobile,
-          shipperNm: prev.shipperNm || "",
-          shipperCd: prev.shipperCd || "",
-          consigneeNm: consigneeNm || prev.consigneeNm,
-          consigneeAddr: resolvedConsigneeAddr || prev.consigneeAddr,
-          issueTo: "SHIPPER",
-          IECode: job.ieCode || prev.IECode,
+          cargoTp: resolvedCargoTp,
+          origin: resolvedOrigin || formData.origin,
           containers: formattedContainers,
-          attachments: fetchedAttachments.length > 0 ? fetchedAttachments : prev.attachments,
-        }));
+        };
+        const mandatoryCodes = fetchRequiredAttachments(targetContext)
+          .filter((req) => req.required)
+          .map((req) => req.code);
 
-        setSuccess(`Form 13 pre-filled with details for Job No: ${searchVal}${fetchedAttachments.length > 0 ? ` (${fetchedAttachments.length} document(s) attached)` : ""}`);
+        const eximDocUrls = collectEximDocumentsForForm13(job);
+        eximDocUrlsRef.current = eximDocUrls;
+        eximUrlCacheRef.current = new Map();
+
+        const fetchedAttachments = await fetchEximDocsForCodes({
+          codes: mandatoryCodes,
+          urlMap: eximDocUrls,
+          fetchDocumentFn: form13API.fetchDocument,
+          urlCache: eximUrlCacheRef.current,
+        });
+
+        setFormData(prev => {
+          const mandatorySet = new Set(mandatoryCodes);
+          const manualOnly = (prev.attachments || []).filter(
+            (att) => !att.isAutoFetched && mandatorySet.has(att.attTitle || att.title)
+          );
+          const fetchedCodeSet = new Set(fetchedAttachments.map((a) => a.attTitle));
+          const mergedAttachments = [
+            ...manualOnly.filter((att) => !fetchedCodeSet.has(att.attTitle || att.title)),
+            ...fetchedAttachments,
+          ];
+          return {
+            ...prev,
+            bnfCode: foundLineId || prev.bnfCode,
+            locId: resolvedLocId,
+            vesselNm: job.vessel_name || job.vessel || prev.vesselNm,
+            bookNo: bNo || prev.bookNo,
+            shpInstructNo: bNo || prev.shpInstructNo,
+            pod: resolvedPodCode || prev.pod,
+            fpod: "", // Operator will manually enter FPOD (no auto-fill)
+            cargoTp: resolvedCargoTp,
+            cargoDesc: resolvedCargoDesc || prev.cargoDesc,
+            origin: resolvedOrigin || prev.origin,
+            emailId: userEmail,
+            mobileNo: defaultMobile,
+            shipperNm: prev.shipperNm || "",
+            shipperCd: prev.shipperCd || "",
+            consigneeNm: consigneeNm || prev.consigneeNm,
+            consigneeAddr: resolvedConsigneeAddr || prev.consigneeAddr,
+            issueTo: "SHIPPER",
+            IECode: job.ieCode || prev.IECode,
+            containers: formattedContainers,
+            attachments: mergedAttachments,
+          };
+        });
+
+        setEximJobVersion((v) => v + 1);
+        setSuccess(`Form 13 pre-filled with details for Job No: ${searchVal}${fetchedAttachments.length > 0 ? ` (${fetchedAttachments.length} mandatory document(s) attached)` : ""}`);
       } else {
         setError("No job found matching Job No: " + searchVal);
       }
@@ -2320,32 +2338,44 @@ const Form13 = () => {
       }
       // --- END DUPLICATE CHECK ---
 
-      // Prepare attachments with base64 encoding
-      const attList = await Promise.all(
-        formData.attachments
-          .filter(file => file.attData || file.attNm || (file instanceof Blob))
-          .map(async (file) => {
-            // If it's already from the DB, it will have attData and no name property (likely)
-            // or it will be an object with attData.
-            if (file.attData) {
-              return {
-                attReqId: file.attReqId || "",
-                attNm: file.attNm || (file.attTitle || file.title || "BOOKING_COPY").toLowerCase() + ".pdf",
-                attData: file.attData,
-                attTitle: file.attTitle || file.title || "BOOKING_COPY",
-              };
-            }
-
-            // It's a new File object from the frontend
-            const attName = file.name || (file.title || "BOOKING_COPY").toLowerCase() + ".pdf";
-            return {
-              attReqId: "",
-              attNm: attName,
-              attData: await fileToBase64(file),
-              attTitle: file.title || "BOOKING_COPY",
-            };
-          })
+      // Strictly send only mandatory attachments with valid PDF base64 to ODeX API
+      const mandatoryAttachmentCodes = new Set(
+        getRequiredAttachments()
+          .filter((req) => req.required)
+          .map((req) => req.code)
       );
+
+      const attList = (
+        await Promise.all(
+          formData.attachments
+            .filter((file) => {
+              const code = file.attTitle || file.title;
+              return (
+                mandatoryAttachmentCodes.has(code) &&
+                (file.attData || file.attNm || file instanceof Blob)
+              );
+            })
+            .map(async (file) => {
+              const code = file.attTitle || file.title;
+              if (file.attData) {
+                return {
+                  attReqId: file.attReqId || "",
+                  attNm: file.attNm || `${code.toLowerCase()}.pdf`,
+                  attData: String(file.attData).replace(/^data:[^;]+;base64,/i, "").trim(),
+                  attTitle: code,
+                };
+              }
+
+              const attName = file.name || `${code.toLowerCase()}.pdf`;
+              return {
+                attReqId: "",
+                attNm: attName,
+                attData: await fileToBase64(file),
+                attTitle: code,
+              };
+            })
+        )
+      ).filter((att) => att.attData && att.attData.length > 0);
 
       let backendHashKey = "";
       try {
@@ -2620,6 +2650,12 @@ const Form13 = () => {
         {success && (
           <Alert severity="success" sx={{ mb: 1.5 }} onClose={() => setSuccess("")}>
             {success}
+          </Alert>
+        )}
+
+        {missingDocsWarning && (
+          <Alert severity="warning" sx={{ mb: 1.5 }} onClose={() => setMissingDocsWarning("")}>
+            {missingDocsWarning}
           </Alert>
         )}
 

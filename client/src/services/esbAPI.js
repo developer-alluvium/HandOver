@@ -74,4 +74,8 @@ export const esbAPI = {
   // Get hashkey from backend
   getHashKey: (hashData) =>
     api.post(`${ESB_BASE_URL}/hashkey`, hashData),
+
+  // Fetch external document and return base64
+  fetchDocument: (url) =>
+    api.post(`${ESB_BASE_URL}/fetch-document`, { url }),
 };

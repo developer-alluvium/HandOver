@@ -4,6 +4,7 @@ import ESB from "../models/ESB.js";
 import axios from "axios";
 import config from "../config.js";
 import auditMiddleware from "../middleware/auditTrail.js";
+import { fetchDocumentBase64 } from "../utils/fetchDocumentHelper.js";
 
 const router = express.Router();
 
@@ -168,8 +169,10 @@ export const sanitizeAttachments = (rawAttList) => {
       title = "O";
     }
 
-    let data = a.attData;
-    if (!data || typeof data !== "string" || data.length < 20 || !data.startsWith("JVBERi")) {
+    let data = typeof a.attData === "string"
+      ? a.attData.replace(/^data:[^;]+;base64,/i, "").trim()
+      : "";
+    if (!data || data.length < 20 || !data.startsWith("JVBERi")) {
       data = samplePdfData;
     }
 
@@ -409,6 +412,20 @@ router.post("/vessel-master", async (req, res) => {
   }
 });
 
+// Fetch external document and return base64
+router.post("/fetch-document", async (req, res) => {
+  try {
+    const data = await fetchDocumentBase64(req.body?.url);
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("Error fetching e-SB document:", err.message);
+    res.status(err.statusCode || 500).json({
+      success: false,
+      error: "Failed to fetch document: " + err.message,
+    });
+  }
+});
+
 // Attachment Details Master API
 router.post("/attachment-master", async (req, res) => {
   try {
@@ -574,10 +591,55 @@ router.post("/submit", auditMiddleware("ODEX_ESB"), async (req, res) => {
     // Clean payload for ODeX API (strictly strip any non-spec properties like skipOdex, internal IDs, etc.)
     const odexPayload = cleanOdexPayload(egmVo);
 
+    if (skipOdex) {
+      const existingDraft = await ESB.findOne({
+        bookNo: egmVo.bookNo,
+        status: "SAVED",
+      }).sort({ updatedAt: -1 });
+
+      let savedRecord;
+      if (existingDraft) {
+        savedRecord = await ESB.findByIdAndUpdate(
+          existingDraft._id,
+          {
+            ...egmVo,
+            rawPayload: odexPayload,
+            status: "SAVED",
+            bookNo: egmVo.bookNo,
+            blNo: egmVo.blNo,
+            bnfCode: egmVo.bnfCode,
+            pyrCode: egmVo.pyrCode,
+            vesselNm: egmVo.vesselNm,
+            cntStatus: egmVo.cntStatus,
+          },
+          { new: true }
+        );
+      } else {
+        savedRecord = new ESB({
+          ...egmVo,
+          rawPayload: odexPayload,
+          status: "SAVED",
+          bookNo: egmVo.bookNo,
+          blNo: egmVo.blNo,
+          bnfCode: egmVo.bnfCode,
+          pyrCode: egmVo.pyrCode,
+          vesselNm: egmVo.vesselNm,
+          cntStatus: egmVo.cntStatus,
+        });
+        await savedRecord.save();
+      }
+
+      return res.json({
+        success: true,
+        data: { _id: savedRecord._id, message: "e-SB saved as draft locally" },
+        internalRef: savedRecord._id,
+      });
+    }
+
     const esbRecord = new ESB({
       ...egmVo,
       rawPayload: odexPayload,
-      status: skipOdex ? "SAVED" : "PENDING",
+      status: "PENDING",
       bookNo: egmVo.bookNo,
       blNo: egmVo.blNo,
       bnfCode: egmVo.bnfCode,
@@ -587,14 +649,6 @@ router.post("/submit", auditMiddleware("ODEX_ESB"), async (req, res) => {
     });
 
     await esbRecord.save();
-
-    if (skipOdex) {
-      return res.json({
-        success: true,
-        data: { _id: esbRecord._id, message: "e-SB saved as draft locally" },
-        internalRef: esbRecord._id,
-      });
-    }
 
     const odexResponse = await callOdexAPI(
       ODEX_CONFIG.endpoints.submitEGM,
@@ -729,7 +783,7 @@ router.post("/amend", auditMiddleware("ODEX_ESB"), async (req, res) => {
       egmRequestVo.egmRequestcntnrVoList = containers;
       delete egmRequestVo.containers;
     }
-    
+
     // Ensure mandatory attachments are always present for ODeX schema validation
     egmRequestVo.egmReqAttVoList = sanitizeAttachments(attachments || egmRequestVo.egmReqAttVoList);
     delete egmRequestVo.attachments;

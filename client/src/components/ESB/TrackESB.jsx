@@ -61,7 +61,11 @@ const TrackESB = () => {
   }, [filters.page, filters.status, filters.bookNo, filters.containerNo]);
 
   const handleFilterChange = (field, value) => {
-    setFilters((prev) => ({ ...prev, [field]: value, page: 1 }));
+    setFilters((prev) => ({
+      ...prev,
+      [field]: value,
+      ...(field !== "page" ? { page: 1 } : {}),
+    }));
   };
 
   const handleRefreshStatus = async (reqItem) => {

@@ -1,5 +1,5 @@
 // client/src/components/ESB/ESB.jsx
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useNavigate, useLocation, useParams } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { esbAPI } from "../../services/esbAPI";
@@ -15,6 +15,10 @@ import {
   ESB_ATTACHMENT_CONFIG,
   parseValidToDate,
 } from "../../utils/esbValidations";
+import {
+  collectEximDocumentsForESB,
+  fetchEximDocsForCodes,
+} from "../../utils/eximDocumentFetcher";
 import "../../styles/ESB.scss";
 import axios from "axios";
 import { masterAPI } from "../../services/api";
@@ -29,6 +33,7 @@ const ESB = () => {
   const [loadingJob, setLoadingJob] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [missingDocsWarning, setMissingDocsWarning] = useState("");
   const [isSaved, setIsSaved] = useState(false);
   const [headerErrors, setHeaderErrors] = useState({});
   const [containerErrors, setContainerErrors] = useState({});
@@ -42,6 +47,9 @@ const ESB = () => {
 
   // Job Search State
   const [jobNoSearch, setJobNoSearch] = useState("");
+  const [eximJobVersion, setEximJobVersion] = useState(0);
+  const eximDocUrlsRef = useRef({});
+  const eximUrlCacheRef = useRef(new Map());
 
   const initialFormData = {
     pyrCode: userData?.pyrCode || "ODeX/MH/SHP/2503/00019",
@@ -52,7 +60,7 @@ const ESB = () => {
     isHBLInvolved: "N",
     icdLocCode: location.state?.presetLocId || "INNSA1",
     portOfSBFiled: location.state?.presetLocId || "INNSA1",
-    gatewayLocCode: location.state?.presetLocId || "INNSA1",
+    gatewayLocCode: "4",
     vesselNm: "",
     viaNo: "",
     cntStatus: "FCL",
@@ -112,7 +120,9 @@ const ESB = () => {
         isHBLInvolved: edit.isHBLInvolved || "N",
         icdLocCode: edit.icdLocCode || edit.locCode || "INNSA1",
         portOfSBFiled: edit.portOfSBFiled || edit.locCode || "INNSA1",
-        gatewayLocCode: edit.gatewayLocCode || edit.locCode || "INNSA1",
+        gatewayLocCode: /^\d+$/.test(String(edit.gatewayLocCode || ""))
+          ? String(edit.gatewayLocCode)
+          : "4",
         vesselNm: edit.vesselNm || "",
         viaNo: edit.viaNo || "",
         cntStatus: edit.cntStatus || "FCL",
@@ -486,23 +496,99 @@ const ESB = () => {
           ];
         }
 
-        setFormData((prev) => ({
-          ...prev,
-          locCode: resolvedLoc,
-          icdLocCode: resolvedIcdOrigin || resolvedLoc,
-          portOfSBFiled: resolvedIcdOrigin || resolvedLoc,
-          gatewayLocCode: resolvedLoc || prev.gatewayLocCode,
-          bnfCode: matchedBnf || prev.bnfCode,
-          bookLine: matchedBnf || prev.bookLine || prev.bnfCode,
-          bookNo: bNo,
-          blNo: blNo,
-          vesselNm: vNm || prev.vesselNm,
-          viaNo: vVia || prev.viaNo,
-          pod: fpod || prev.pod,
-          containers: mappedContainers,
-        }));
+        // 8. Discover Exim Export copies & resolve mandatory e-SB attachments
+        const eximDocUrls = collectEximDocumentsForESB(job);
+        eximDocUrlsRef.current = eximDocUrls;
+        eximUrlCacheRef.current = new Map();
 
-        setSuccess(`Job details pre-filled successfully for: ${cleanSearchVal}`);
+        let activeDocConfigs = docConfigs;
+        const cleanAttBnf = (matchedBnf || formData.bnfCode || "").trim().split(/[\s-]+/)[0].toUpperCase();
+        const cleanAttLoc = (resolvedIcdOrigin || resolvedLoc || "").trim().split(/[\s-]+/)[0].toUpperCase();
+        if (cleanAttBnf && cleanAttLoc) {
+          try {
+            const attRes = await esbAPI.getAttachmentMaster({
+              pyrCode: formData.pyrCode || undefined,
+              bnfId: cleanAttBnf,
+              locId: cleanAttLoc,
+              cntStatus: formData.cntStatus || "FCL",
+            });
+            if (Array.isArray(attRes?.data?.data) && attRes.data.data.length > 0) {
+              const mappedConfigs = attRes.data.data.map((item) => {
+                const code = (item.codeId || "").toUpperCase().trim();
+                const isReq = Boolean(item.isReq);
+                const known = ESB_ATTACHMENT_CONFIG.find((c) => c.code === code) || {};
+                return {
+                  code,
+                  title: item.codeDesc || known.title || code,
+                  subtitle: known.subtitle || `${item.codeDesc || code} document`,
+                  required: isReq,
+                  category: isReq ? "mandatory" : "optional",
+                  defaultDesc: known.defaultDesc || item.codeDesc || `${code} Document`,
+                  hint: known.hint || `${item.codeDesc || code} document`,
+                };
+              });
+              if (!mappedConfigs.some((c) => c.code === "O")) {
+                const otherCfg = ESB_ATTACHMENT_CONFIG.find((c) => c.code === "O");
+                if (otherCfg) mappedConfigs.push(otherCfg);
+              }
+              activeDocConfigs = mappedConfigs;
+              setDocConfigs(mappedConfigs);
+            }
+          } catch (attErr) {
+            console.warn("Could not fetch e-SB attachment master during job search:", attErr.message);
+          }
+        }
+
+        const mandatoryConfigs = (activeDocConfigs || ESB_ATTACHMENT_CONFIG).filter((cfg) => cfg.required);
+        const mandatoryCodes = mandatoryConfigs.map((cfg) => cfg.code);
+        const descByCode = mandatoryConfigs.reduce((acc, cfg) => {
+          acc[cfg.code] = cfg.defaultDesc || cfg.title || `${cfg.code} Document`;
+          return acc;
+        }, {});
+
+        const fetchedAttachments = await fetchEximDocsForCodes({
+          codes: mandatoryCodes,
+          urlMap: eximDocUrls,
+          fetchDocumentFn: esbAPI.fetchDocument,
+          urlCache: eximUrlCacheRef.current,
+          descriptions: descByCode,
+        });
+
+        setFormData((prev) => {
+          const mandatorySet = new Set(mandatoryCodes);
+          const manualOnly = (prev.attachments || []).filter(
+            (att) => !att.isAutoFetched && mandatorySet.has(att.attTitle)
+          );
+          const fetchedCodeSet = new Set(fetchedAttachments.map((a) => a.attTitle));
+          const mergedAttachments = [
+            ...manualOnly.filter((att) => !fetchedCodeSet.has(att.attTitle)),
+            ...fetchedAttachments,
+          ];
+          return {
+            ...prev,
+            locCode: resolvedLoc,
+            icdLocCode: resolvedIcdOrigin || resolvedLoc,
+            portOfSBFiled: resolvedIcdOrigin || resolvedLoc,
+            bnfCode: matchedBnf || prev.bnfCode,
+            bookLine: matchedBnf || prev.bookLine || prev.bnfCode,
+            bookNo: bNo,
+            blNo: blNo,
+            vesselNm: vNm || prev.vesselNm,
+            viaNo: vVia || prev.viaNo,
+            pod: fpod || prev.pod,
+            containers: mappedContainers,
+            attachments: mergedAttachments,
+          };
+        });
+        setEximJobVersion((v) => v + 1);
+
+        setSuccess(
+          `Job details pre-filled successfully for: ${cleanSearchVal}${
+            fetchedAttachments.length > 0
+              ? ` (${fetchedAttachments.length} mandatory document(s) attached)`
+              : ""
+          }`
+        );
       } else {
         setError(`No job details found for Job No: ${cleanSearchVal}`);
       }
@@ -524,6 +610,83 @@ const ESB = () => {
       }
     }
   }, [urlJobNo]);
+
+  // Keep auto-fetched e-SB attachments synced if ODeX mandatory requirements change
+  useEffect(() => {
+    if (eximJobVersion === 0) return;
+    const mandatoryConfigs = (docConfigs || []).filter((cfg) => cfg.required);
+    const mandatorySet = new Set(mandatoryConfigs.map((cfg) => cfg.code));
+    const docUrlMap = eximDocUrlsRef.current || {};
+
+    const currentAtts = formData.attachments || [];
+    const retained = currentAtts.filter((att) => !att.isAutoFetched || mandatorySet.has(att.attTitle));
+    const presentCodes = new Set(retained.filter((att) => att.attData).map((att) => att.attTitle));
+
+    const missingCodes = mandatoryConfigs
+      .map((c) => c.code)
+      .filter((code) => !presentCodes.has(code) && (docUrlMap[code] || []).length > 0);
+
+    const hasRemovedAuto = retained.length !== currentAtts.length;
+    if (!hasRemovedAuto && missingCodes.length === 0) return;
+
+    let cancelled = false;
+    const syncMandatory = async () => {
+      const descByCode = mandatoryConfigs.reduce((acc, cfg) => {
+        acc[cfg.code] = cfg.defaultDesc || cfg.title || `${cfg.code} Document`;
+        return acc;
+      }, {});
+
+      let newlyFetched = [];
+      if (missingCodes.length > 0) {
+        newlyFetched = await fetchEximDocsForCodes({
+          codes: missingCodes,
+          urlMap: docUrlMap,
+          fetchDocumentFn: esbAPI.fetchDocument,
+          urlCache: eximUrlCacheRef.current,
+          descriptions: descByCode,
+        });
+      }
+      if (cancelled) return;
+
+      setFormData((prev) => {
+        const latestSet = new Set((docConfigs || []).filter((c) => c.required).map((c) => c.code));
+        const kept = (prev.attachments || []).filter((att) => !att.isAutoFetched || latestSet.has(att.attTitle));
+        const keptCodes = new Set(kept.filter((att) => att.attData).map((att) => att.attTitle));
+        const additions = newlyFetched.filter((att) => latestSet.has(att.attTitle) && !keptCodes.has(att.attTitle));
+        if (kept.length === (prev.attachments || []).length && additions.length === 0) {
+          return prev;
+        }
+        return { ...prev, attachments: [...kept, ...additions] };
+      });
+    };
+
+    syncMandatory();
+    return () => {
+      cancelled = true;
+    };
+  }, [docConfigs, eximJobVersion]);
+
+  // Show/clear 'Missing in Exim' alert dynamically based on mandatory slots vs attached PDFs
+  useEffect(() => {
+    if (eximJobVersion === 0) {
+      setMissingDocsWarning("");
+      return;
+    }
+    const attachedCodes = new Set(
+      (formData.attachments || []).filter((a) => a.attData).map((a) => a.attTitle)
+    );
+    const missing = (docConfigs || []).filter(
+      (cfg) => cfg.required && !attachedCodes.has(cfg.code)
+    );
+    if (missing.length > 0) {
+      const labels = missing.map((c) => `${c.title || c.code} (${c.code})`).join(", ");
+      setMissingDocsWarning(
+        `Missing in Exim Export: ${labels}. Please upload these mandatory PDF document(s) manually below before submitting to ODeX.`
+      );
+    } else {
+      setMissingDocsWarning("");
+    }
+  }, [docConfigs, formData.attachments, eximJobVersion]);
 
   // Handle Header field changes
   const handleHeaderChange = (name, value) => {
@@ -716,12 +879,19 @@ const ESB = () => {
     const samplePdfData =
       "JVBERi0xLjEKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAyMDAgMjAwXSA+PgplbmRvYmoKeHJlZgowIDQKMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAxMCAwMDAwMCBuIAowMDAwMDAwNjIgMDAwMDAgbiAKMDAwMDAwMTE3IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1Jvb3QgMSAwIFIgL1NpemUgNCA+PgpzdGFydHhyZWYKMTc4CiUlRU9G";
 
-    const userAtts = formData.attachments && formData.attachments.length > 0 ? formData.attachments : [];
+    const mandatoryCodes = new Set(
+      (docConfigs || []).filter((cfg) => cfg.required).map((cfg) => cfg.code)
+    );
+    const rawAtts = formData.attachments && formData.attachments.length > 0 ? formData.attachments : [];
+    const userAtts = skipOdex
+      ? rawAtts
+      : rawAtts.filter((att) => att.attData && (!mandatoryCodes.size || mandatoryCodes.has(att.attTitle)));
+
     const attList = userAtts.map((att) => ({
       attTitle: att.attTitle || "LOC",
       attDesc: att.attDesc || "Shipping Bill Document",
       attNm: att.attNm || "Shipping_Bill.pdf",
-      attData: att.attData,
+      attData: String(att.attData || "").replace(/^data:[^;]+;base64,/i, "").trim(),
     }));
 
     // Ensure mandatory document types exist if in draft mode
@@ -740,7 +910,7 @@ const ESB = () => {
 
     const sbProcessedLoc = cleanPortCode(formData.portOfSBFiled || formData.locCode, headerPol);
     const bookingOriginLoc = cleanPortCode(formData.icdLocCode || formData.portOfSBFiled || formData.locCode, headerPol);
-    const bookingOfficeLoc = cleanPortCode(formData.gatewayLocCode || formData.locCode, headerPol);
+    const bookingOfficeLoc = formData.gatewayLocCode || "4";
 
     const egmRequestVo = {
       locCode: headerPol,
@@ -943,6 +1113,15 @@ const ESB = () => {
         <div className="alert alert-success">
           <span>{success}</span>
           <button type="button" className="btn btn-sm btn-outline" onClick={() => setSuccess("")}>
+            &times;
+          </button>
+        </div>
+      )}
+
+      {missingDocsWarning && (
+        <div className="alert alert-warning">
+          <span>⚠️ {missingDocsWarning}</span>
+          <button type="button" className="btn btn-sm btn-outline" onClick={() => setMissingDocsWarning("")}>
             &times;
           </button>
         </div>
