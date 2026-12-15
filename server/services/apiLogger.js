@@ -3,6 +3,43 @@ import ApiLog from "../models/ApiLog.js";
 import axios from "axios";
 
 export class ApiLogger {
+  static async findLatestVgmLog(bookNo, cntnrNo, { selectFields = null, lookbackDays = 30 } = {}) {
+    const trimmedBook = String(bookNo || "").trim();
+    const trimmedCntnr = String(cntnrNo || "").trim();
+    if (!trimmedBook || !trimmedCntnr) return null;
+
+    const cutoff = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000);
+    const upperBook = trimmedBook.toUpperCase();
+    const upperCntnr = trimmedCntnr.toUpperCase();
+    const bookVals = trimmedBook === upperBook ? upperBook : { $in: [trimmedBook, upperBook] };
+    const cntnrVals = trimmedCntnr === upperCntnr ? upperCntnr : { $in: [trimmedCntnr, upperCntnr] };
+
+    const applySelect = (q) => (selectFields ? q.select(selectFields) : q);
+
+    // 1. Fast exact compound index lookup: { moduleName: 1, request.body.bookNo: 1, request.body.cntnrNo: 1, createdAt: -1 }
+    let log = await applySelect(
+      ApiLog.findOne({
+        moduleName: "VGM_SUBMISSION",
+        "request.body.bookNo": bookVals,
+        "request.body.cntnrNo": cntnrVals,
+        createdAt: { $gte: cutoff },
+      }).sort({ createdAt: -1 })
+    );
+
+    if (log) return log;
+
+    // 2. Bounded case-insensitive fallback for any legacy whitespace/mixed-case entries
+    const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return await applySelect(
+      ApiLog.findOne({
+        moduleName: "VGM_SUBMISSION",
+        createdAt: { $gte: cutoff },
+        "request.body.bookNo": { $regex: new RegExp(`^\\s*${escapeRe(trimmedBook)}\\s*$`, "i") },
+        "request.body.cntnrNo": { $regex: new RegExp(`^\\s*${escapeRe(trimmedCntnr)}\\s*$`, "i") },
+      }).sort({ createdAt: -1 })
+    );
+  }
+
   static isLogVerified(log) {
     if (!log) return false;
     if (log.status === "cancelled") return false;
@@ -44,11 +81,7 @@ export class ApiLogger {
         const cntnrNo = requestData.body?.cntnrNo?.toString().trim();
 
         if (bookNo && cntnrNo) {
-          apiLog = await ApiLog.findOne({
-            moduleName: "VGM_SUBMISSION",
-            "request.body.bookNo": { $regex: new RegExp(`^\\s*${bookNo}\\s*$`, "i") },
-            "request.body.cntnrNo": { $regex: new RegExp(`^\\s*${cntnrNo}\\s*$`, "i") },
-          }).sort({ createdAt: -1 });
+          apiLog = await ApiLogger.findLatestVgmLog(bookNo, cntnrNo, { lookbackDays: 30 });
         }
       }
 
@@ -153,10 +186,13 @@ export class ApiLogger {
     return await ApiLog.findById(logId);
   }
 
-  static async getLogsByModule(moduleName, page = 1, limit = 10) {
+  static async getLogsByModule(moduleName, page = 1, limit = 10, createdAtRange = null) {
     const skip = (page - 1) * limit;
+    const effectiveRange = createdAtRange || {
+      $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+    };
 
-    return await ApiLog.find({ moduleName }, {
+    return await ApiLog.find({ moduleName, createdAt: effectiveRange }, {
       "request.body.vgmWbAttList": 0,
       "request.body.attachments": 0,
       "request.body.attList": 0,

@@ -36,6 +36,7 @@ const apiLogSchema = new mongoose.Schema({
 
 // Indexes for query optimization
 apiLogSchema.index({ moduleName: 1, createdAt: -1 });
+apiLogSchema.index({ createdAt: 1 }, { expireAfterSeconds: 2592000 });
 apiLogSchema.index({ "request.body.cntnrNo": 1 });
 apiLogSchema.index({ "request.body.bookNo": 1 });
 apiLogSchema.index({ moduleName: 1, "request.body.bookNo": 1, "request.body.cntnrNo": 1, createdAt: -1 });

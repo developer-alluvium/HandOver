@@ -5,6 +5,31 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import UserModel from "../models/User.js";
 
+const DEFAULT_LOG_LOOKBACK_DAYS = 7;
+const DEFAULT_VGM_DEDUP_LOOKBACK_DAYS = 30;
+
+const buildCreatedAtRange = (dateFrom, dateTo, defaultDays = DEFAULT_LOG_LOOKBACK_DAYS) => {
+  const dateQuery = {};
+  if (dateFrom && dateFrom !== "null" && dateFrom !== "undefined") {
+    const parsedFrom = new Date(dateFrom);
+    if (!isNaN(parsedFrom.getTime())) {
+      dateQuery.$gte = parsedFrom;
+    }
+  }
+  if (dateTo && dateTo !== "null" && dateTo !== "undefined") {
+    const parsedTo = new Date(dateTo);
+    if (!isNaN(parsedTo.getTime())) {
+      const endOfDay = new Date(parsedTo);
+      endOfDay.setHours(23, 59, 59, 999);
+      dateQuery.$lte = endOfDay;
+    }
+  }
+  if (Object.keys(dateQuery).length === 0) {
+    dateQuery.$gte = new Date(Date.now() - defaultDays * 24 * 60 * 60 * 1000);
+  }
+  return dateQuery;
+};
+
 const escapeRegExp = (string) => {
   if (!string) return "";
   return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -48,12 +73,13 @@ export const submitVGM = async (req, res) => {
 
 
     // Check if a request already exists for this booking + container combination
-    // Use lightweight selection and escaped regex search only when values exist
-    const existingLog = (bookNo && cntnrNo) ? await ApiLog.findOne({
-      moduleName: "VGM_SUBMISSION",
-      "request.body.bookNo": { $regex: new RegExp(`^\\s*${escapeRegExp(bookNo)}\\s*$`, "i") },
-      "request.body.cntnrNo": { $regex: new RegExp(`^\\s*${escapeRegExp(cntnrNo)}\\s*$`, "i") }
-    }).select("_id response status").sort({ createdAt: -1 }) : null;
+    // Use exact compound index lookup first + lightweight selection + bounded createdAt window
+    const existingLog = (bookNo && cntnrNo)
+      ? await ApiLogger.findLatestVgmLog(bookNo, cntnrNo, {
+          selectFields: "_id response status",
+          lookbackDays: DEFAULT_VGM_DEDUP_LOOKBACK_DAYS,
+        })
+      : null;
 
     if (existingLog && ApiLogger.isLogVerified(existingLog)) {
       return res.json({
@@ -114,11 +140,12 @@ export const saveVGM = async (req, res) => {
 
     // Check if a draft or request already exists for this booking + container combination
     // Select only _id to prevent loading megabytes of base64 attachment payload into memory
-    const existingDraft = (bookNo && cntnrNo) ? await ApiLog.findOne({
-      moduleName: "VGM_SUBMISSION",
-      "request.body.bookNo": { $regex: new RegExp(`^\\s*${escapeRegExp(bookNo)}\\s*$`, "i") },
-      "request.body.cntnrNo": { $regex: new RegExp(`^\\s*${escapeRegExp(cntnrNo)}\\s*$`, "i") }
-    }).select("_id").sort({ createdAt: -1 }) : null;
+    const existingDraft = (bookNo && cntnrNo)
+      ? await ApiLogger.findLatestVgmLog(bookNo, cntnrNo, {
+          selectFields: "_id",
+          lookbackDays: DEFAULT_VGM_DEDUP_LOOKBACK_DAYS,
+        })
+      : null;
 
 
 
@@ -677,14 +704,16 @@ export const getLogById = async (req, res) => {
 export const getLogsByModule = async (req, res) => {
   try {
     const { moduleName } = req.params;
-    const { page = 1, limit = 10 } = req.query;
+    const { page = 1, limit = 10, dateFrom, dateTo } = req.query;
+    const createdAtRange = buildCreatedAtRange(dateFrom, dateTo, DEFAULT_LOG_LOOKBACK_DAYS);
 
     const logs = await ApiLogger.getLogsByModule(
       moduleName,
       parseInt(page),
-      parseInt(limit)
+      parseInt(limit),
+      createdAtRange
     );
-    const total = await ApiLog.countDocuments({ moduleName });
+    const total = await ApiLog.countDocuments({ moduleName, createdAt: createdAtRange });
 
     res.json({
       logs,
@@ -761,27 +790,10 @@ export const getVGMRequests = async (req, res) => {
       andConditions.push({ "request.body.linerId": req.query.linerId });
     }
 
-    // Date range filter
-    if (dateFrom || dateTo) {
-      const dateQuery = {};
-      if (dateFrom && dateFrom !== "null" && dateFrom !== "undefined") {
-        const parsedFrom = new Date(dateFrom);
-        if (!isNaN(parsedFrom.getTime())) {
-          dateQuery.$gte = parsedFrom;
-        }
-      }
-      if (dateTo && dateTo !== "null" && dateTo !== "undefined") {
-        const parsedTo = new Date(dateTo);
-        if (!isNaN(parsedTo.getTime())) {
-          const endOfDay = new Date(parsedTo);
-          endOfDay.setHours(23, 59, 59, 999);
-          dateQuery.$lte = endOfDay;
-        }
-      }
-      if (Object.keys(dateQuery).length > 0) {
-        andConditions.push({ createdAt: dateQuery });
-      }
-    }
+    // Always bound apilogs search by createdAt (defaults to last 7 days) so { moduleName: 1, createdAt: -1 } is used
+    andConditions.push({
+      createdAt: buildCreatedAtRange(dateFrom, dateTo, DEFAULT_LOG_LOOKBACK_DAYS),
+    });
 
     // Combine all conditions
     if (andConditions.length > 0) {
@@ -789,17 +801,98 @@ export const getVGMRequests = async (req, res) => {
     }
 
     const skip = (page - 1) * parseInt(limit);
+    const parsedLimit = parseInt(limit);
 
-    // Fetch paginated results (exclude the large base64 attachments field for list performance)
-    const requests = await ApiLog.find(filterQuery, {
-      "request.body.vgmWbAttList": 0
-    })
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(parseInt(limit))
-      .lean();
+    let requests = null;
+    let total = null;
 
-    const total = await ApiLog.countDocuments(filterQuery);
+    if (process.env.USE_ATLAS_SEARCH === "true" && (search || containerNo || (bookingNo && req.query.exactMatch !== "true"))) {
+      try {
+        const createdAtRange = buildCreatedAtRange(dateFrom, dateTo, DEFAULT_LOG_LOOKBACK_DAYS);
+        const searchMust = [];
+        if (search) {
+          const wildcard = `*${String(search).trim()}*`;
+          searchMust.push({
+            compound: {
+              should: [
+                { wildcard: { query: wildcard, path: "request.body.cntnrNo", allowAnalyzedField: true } },
+                { wildcard: { query: wildcard, path: "request.body.bookNo", allowAnalyzedField: true } },
+              ],
+              minimumShouldMatch: 1,
+            },
+          });
+        }
+        if (containerNo) {
+          searchMust.push({
+            wildcard: { query: `*${String(containerNo).trim()}*`, path: "request.body.cntnrNo", allowAnalyzedField: true },
+          });
+        }
+        if (bookingNo && req.query.exactMatch !== "true") {
+          searchMust.push({
+            wildcard: { query: `*${String(bookingNo).trim()}*`, path: "request.body.bookNo", allowAnalyzedField: true },
+          });
+        }
+
+        const searchFilter = [
+          { equals: { path: "moduleName", value: "VGM_SUBMISSION" } },
+          { range: { path: "createdAt", ...(createdAtRange.$gte ? { gte: createdAtRange.$gte } : {}), ...(createdAtRange.$lte ? { lte: createdAtRange.$lte } : {}) } },
+        ];
+        if (req.query.linerId) {
+          searchFilter.push({ equals: { path: "request.body.linerId", value: String(req.query.linerId) } });
+        }
+
+        const postMatch = {};
+        if (status) {
+          postMatch.$or = [
+            { status: { $regex: status, $options: "i" } },
+            { "response.data.cntnrStatus": { $regex: status, $options: "i" } },
+          ];
+        }
+        if (bookingNo && req.query.exactMatch === "true") {
+          postMatch["request.body.bookNo"] = bookingNo;
+        }
+
+        const pipeline = [
+          {
+            $search: {
+              index: process.env.ATLAS_SEARCH_INDEX_APILOGS || "default",
+              compound: { must: searchMust, filter: searchFilter },
+            },
+          },
+          ...(Object.keys(postMatch).length > 0 ? [{ $match: postMatch }] : []),
+          { $sort: { createdAt: -1 } },
+          {
+            $facet: {
+              rows: [
+                { $skip: skip },
+                { $limit: parsedLimit },
+                { $project: { "request.body.vgmWbAttList": 0 } },
+              ],
+              count: [{ $count: "total" }],
+            },
+          },
+        ];
+
+        const [aggRes] = await ApiLog.aggregate(pipeline);
+        requests = aggRes?.rows || [];
+        total = aggRes?.count?.[0]?.total || 0;
+      } catch (searchErr) {
+        console.warn("[apiLogController] Atlas $search unavailable, falling back to $regex:", searchErr.message);
+      }
+    }
+
+    if (requests === null) {
+      // Fetch paginated results (exclude the large base64 attachments field for list performance)
+      requests = await ApiLog.find(filterQuery, {
+        "request.body.vgmWbAttList": 0
+      })
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(parsedLimit)
+        .lean();
+
+      total = await ApiLog.countDocuments(filterQuery);
+    }
 
     // Transform data for frontend display
     const transformedRequests = requests.map((log) => {

@@ -61,6 +61,10 @@ mongoose
   .connect(MONGODB_URI, {
     useNewUrlParser: true,
     useUnifiedTopology: true,
+    maxPoolSize: 25,
+    minPoolSize: 5,
+    serverSelectionTimeoutMS: 5000,
+    socketTimeoutMS: 20000,
   })
   .then(() => console.log("✅ Connected to MongoDB"))
   .catch((err) => {
