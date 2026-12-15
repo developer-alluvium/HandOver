@@ -37,16 +37,16 @@ const escapeRegExp = (string) => {
 
 const sanitizeVGMPayload = (body) => {
   if (!body) return body;
-  
+
   // List of fields recognized by ODeX VGM API (IVGMWBVo)
   const allowedFields = [
-    "linerId", "vesselNm", "voyageNo", "bookNo", "locId", "handoverLoc", 
-    "shipperTp", "authPrsnNm", "authDesignation", "authMobNo", "odexRefNo", 
-    "vgmEvalMethod", "cntnrNo", "cntnrSize", "cntnrTp", "cargoTp", 
-    "cscPlateMaxWtLimit", "cscPlateMaxWtUom", "cargoWt", "cargoWtUom", 
-    "tareWt", "tareWtUom", "totWt", "totWtUom", "imoNo1", "unNo1", 
-    "shipId", "shipperNm", "shipRegTP", "shipRegNo", "weighBridgeRegNo", 
-    "weighBridgeAddrLn1", "weighBridgeAddrLn2", "weighBridgeAddrLn3", 
+    "linerId", "vesselNm", "voyageNo", "bookNo", "locId", "handoverLoc",
+    "shipperTp", "authPrsnNm", "authDesignation", "authMobNo", "odexRefNo",
+    "vgmEvalMethod", "cntnrNo", "cntnrSize", "cntnrTp", "cargoTp",
+    "cscPlateMaxWtLimit", "cscPlateMaxWtUom", "cargoWt", "cargoWtUom",
+    "tareWt", "tareWtUom", "totWt", "totWtUom", "imoNo1", "unNo1",
+    "shipId", "shipperNm", "shipRegTP", "shipRegNo", "weighBridgeRegNo",
+    "weighBridgeAddrLn1", "weighBridgeAddrLn2", "weighBridgeAddrLn3",
     "weighBridgeSlipNo", "weighBridgeWtTs", "terminalCode", "vgmWbAttList",
     "hashKey", "vgmId", "status"
   ];
@@ -76,9 +76,9 @@ export const submitVGM = async (req, res) => {
     // Use exact compound index lookup first + lightweight selection + bounded createdAt window
     const existingLog = (bookNo && cntnrNo)
       ? await ApiLogger.findLatestVgmLog(bookNo, cntnrNo, {
-          selectFields: "_id response status",
-          lookbackDays: DEFAULT_VGM_DEDUP_LOOKBACK_DAYS,
-        })
+        selectFields: "_id response status",
+        lookbackDays: DEFAULT_VGM_DEDUP_LOOKBACK_DAYS,
+      })
       : null;
 
     if (existingLog && ApiLogger.isLogVerified(existingLog)) {
@@ -142,9 +142,9 @@ export const saveVGM = async (req, res) => {
     // Select only _id to prevent loading megabytes of base64 attachment payload into memory
     const existingDraft = (bookNo && cntnrNo)
       ? await ApiLogger.findLatestVgmLog(bookNo, cntnrNo, {
-          selectFields: "_id",
-          lookbackDays: DEFAULT_VGM_DEDUP_LOOKBACK_DAYS,
-        })
+        selectFields: "_id",
+        lookbackDays: DEFAULT_VGM_DEDUP_LOOKBACK_DAYS,
+      })
       : null;
 
 
@@ -311,7 +311,7 @@ export const getAuthorization = async (req, res) => {
 
     if (result.success) {
       const shippers = result.data || [];
-      
+
       // Create JWT token containing user details and shippers list
       const token = jwt.sign(
         {
@@ -1102,7 +1102,7 @@ export const cancelVGMRequest = async (req, res) => {
 
     log.status = "cancelled";
     log.remarks = `Cancelled manually by user on ${new Date().toISOString()}`;
-    
+
     if (log.response && log.response.data) {
       log.response.data.cntnrStatus = "cancelled";
     } else {
