@@ -33,6 +33,8 @@ import VGMDownload from "./VGMDownload.jsx";
 import { generateVGMPdf, EXPORTERS } from "../utils/VGMPdfGenerator.js";
 import useFormWorkTracker from "../hooks/useFormWorkTracker.js";
 
+const EXIM_API_BASE = "https://eximbot.alvision.in/export/api";
+
 
 // --- Helper Components ---
 const InputField = ({
@@ -275,6 +277,9 @@ const VGMForm = ({
   const [submittedVGMData, setSubmittedVGMData] = useState(null);
   const [selectedExporter, setSelectedExporter] = useState("");
   const [generatingExporterPdf, setGeneratingExporterPdf] = useState(false);
+  const [fetchingAuthLetter, setFetchingAuthLetter] = useState(false);
+  // Last authority letter auto-attached from the Exim Directory (kept across booking copy / container switch)
+  const directoryAuthLetterRef = useRef(null);
   const checkingBookingRef = useRef(false);
   const lastCheckedBookingRef = useRef({ bookNo: "", linerId: "" });
   const bookingCheckTimerRef = useRef(null);
@@ -536,6 +541,7 @@ const VGMForm = ({
         setContainersList([]);
         setSelectedContainerNo("");
         setAttachments([]);
+        directoryAuthLetterRef.current = null;
         window.scrollTo(0, 0);
         return;
       }
@@ -683,6 +689,19 @@ const VGMForm = ({
       }
 
       prefillForm(responseData);
+
+      // If the copied booking has no authority letter, keep the one fetched from the Directory
+      const copiedHasAuthLetter = (targetBody.vgmWbAttList || []).some(
+        (att) => att && (att.attTitle === "AUTH_LETTER" || att.title === "AUTH_LETTER")
+      );
+      if (!copiedHasAuthLetter && directoryAuthLetterRef.current) {
+        const dirLetter = directoryAuthLetterRef.current;
+        setAttachments((prev) => [
+          ...prev.filter((att) => att.attTitle !== "AUTH_LETTER"),
+          dirLetter,
+        ]);
+      }
+
       enqueueSnackbar(
         isContainerMatch
           ? "Form data copied from existing booking & container."
@@ -863,6 +882,7 @@ const VGMForm = ({
     try {
       const base64Data = await fileToBase64(file);
       const newAttachment = { attNm: file.name, attData: base64Data, attTitle };
+      if (attTitle === "AUTH_LETTER") directoryAuthLetterRef.current = null; // manual upload wins
       setAttachments((prev) => [
         ...prev.filter((att) => att.attTitle !== attTitle),
         newAttachment,
@@ -874,7 +894,54 @@ const VGMForm = ({
   };
 
   const removeAttachment = (attTitle) => {
+    if (attTitle === "AUTH_LETTER") directoryAuthLetterRef.current = null;
     setAttachments((prev) => prev.filter((att) => att.attTitle !== attTitle));
+  };
+
+  /**
+   * Look up the exporter in the Exim Directory and attach its authority letter
+   * (CHA Appointment Form) as AUTH_LETTER. The Exim API returns it as PDF base64.
+   */
+  const fetchAuthorityLetter = async (exporterName, { silent = false } = {}) => {
+    const name = String(exporterName || "").trim();
+    if (!name) {
+      if (!silent) enqueueSnackbar("Enter the Shipper Name first", { variant: "warning" });
+      return;
+    }
+
+    setFetchingAuthLetter(true);
+    try {
+      const res = await axios.get(`${EXIM_API_BASE}/directory/authority-letter`, {
+        params: { exporter: name },
+      });
+      const data = res.data?.data;
+      if (!res.data?.success || !data?.base64) throw new Error("No authority letter returned");
+
+      const authAttachment = {
+        attNm: data.fileName || "Authority_Letter.pdf",
+        attData: data.base64,
+        attTitle: "AUTH_LETTER",
+      };
+      directoryAuthLetterRef.current = authAttachment;
+      setAttachments((prev) => [
+        ...prev.filter((att) => att.attTitle !== "AUTH_LETTER"),
+        authAttachment,
+      ]);
+      enqueueSnackbar(`Authority letter attached from Directory (${data.organization})`, {
+        variant: "success",
+      });
+    } catch (error) {
+      // Drop a letter auto-attached for a previous exporter; keep manual uploads.
+      const previousAuto = directoryAuthLetterRef.current;
+      directoryAuthLetterRef.current = null;
+      if (previousAuto) {
+        setAttachments((prev) => prev.filter((att) => att !== previousAuto));
+      }
+      const msg = error.response?.data?.message || error.message || "Failed to fetch authority letter";
+      enqueueSnackbar(`Authority letter: ${msg}`, { variant: silent ? "info" : "warning" });
+    } finally {
+      setFetchingAuthLetter(false);
+    }
   };
 
   const handleCancel = () => {
@@ -1416,6 +1483,11 @@ const VGMForm = ({
         setFormValues(updates);
         enqueueSnackbar("Details auto-filled from Job No", { variant: "success" });
 
+        // Auto-attach the exporter's authority letter (CHA Appointment Form) from the Directory
+        if (job.exporter) {
+          fetchAuthorityLetter(job.exporter, { silent: true });
+        }
+
       } else {
         enqueueSnackbar("No details found for this Job No", { variant: "info" });
       }
@@ -1462,8 +1534,8 @@ const VGMForm = ({
       formik.setValues(updates);
       setFormValues(updates);
 
-      // Clear attachments & reset edit mode for a new submission request
-      setAttachments([]);
+      // Clear attachments (keeping the Directory authority letter) & reset edit mode for a new submission request
+      setAttachments(directoryAuthLetterRef.current ? [directoryAuthLetterRef.current] : []);
       setIsEditMode(false);
       setRequestData(null);
       setIsPdfDownloaded(false);
@@ -1920,6 +1992,21 @@ const VGMForm = ({
                     </label>
                   )}
 
+                  {/* Fetch authority letter (CHA Appointment Form) from Exim Directory by Shipper Name */}
+                  {type.value === "AUTH_LETTER" &&
+                    !attachments.find((a) => a.attTitle === "AUTH_LETTER") && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        style={{ marginRight: "10px" }}
+                        disabled={fetchingAuthLetter || !formik.values.shipperNm}
+                        title={formik.values.shipperNm ? `Search "${formik.values.shipperNm}" in Directory` : "Enter Shipper Name first"}
+                        onClick={() => fetchAuthorityLetter(formik.values.shipperNm)}
+                      >
+                        {fetchingAuthLetter ? "Fetching..." : "Fetch from Directory"}
+                      </button>
+                    )}
+
                   {/* 3. Image Preview with Delete Dialog */}
                   {attachments.find((a) => a.attTitle === type.value) && (
                     <div style={{ flex: 1 }}>
@@ -2055,6 +2142,7 @@ const VGMForm = ({
             setSubmittedVGMData(null);
             formik.resetForm();
             setAttachments([]);
+            directoryAuthLetterRef.current = null;
             setIsEditMode(false);
             setRequestData(null);
             setIsPdfDownloaded(false);

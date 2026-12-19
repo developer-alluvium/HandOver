@@ -898,7 +898,15 @@ const Form13 = () => {
                   chaPan: "AAKCS6838D",
                   exporterNm: job.exporter || "",
                   exporterIec: job.ieCode || "",
-                  noOfPkg: job.total_no_of_pkgs || job.no_of_packages || getField(c, "pkgsStuffed") || 0,
+                  // Use this container's own package count. The job-level total is
+                  // only a safe fallback when the job has a single container;
+                  // otherwise it would be copied onto every container.
+                  noOfPkg:
+                    getField(c, "pkgsStuffed", "noOfPkg", "no_of_packages") ||
+                    (rawContainers.length === 1
+                      ? job.total_no_of_pkgs || job.no_of_packages
+                      : 0) ||
+                    0,
                 }
               ]
             };
