@@ -291,26 +291,19 @@ const getImageData = (url) => {
  * @returns {{width: number, height: number}} - Scaled dimensions
  */
 const getScaledDimensions = (origWidth, origHeight, maxWidth, maxHeight = null) => {
-    // Convert pixels to mm (approximate: 1px ≈ 0.264583mm at 96dpi)
-    const pxToMm = 0.264583;
-    let width = origWidth * pxToMm;
-    let height = origHeight * pxToMm;
-
-    // Scale down if wider than maxWidth
-    if (width > maxWidth) {
-        const ratio = maxWidth / width;
-        width = maxWidth;
-        height = height * ratio;
+    if (!origWidth || !origHeight) {
+        return { width: maxWidth, height: maxHeight || 20 };
     }
 
-    // Scale down if taller than maxHeight (if specified)
-    if (maxHeight && height > maxHeight) {
-        const ratio = maxHeight / height;
-        height = maxHeight;
-        width = width * ratio;
-    }
+    // Preserve aspect ratio and scale to fill the available box nicely (works for both small and large uploads)
+    const widthRatio = maxWidth / origWidth;
+    const heightRatio = maxHeight ? maxHeight / origHeight : widthRatio;
+    const scale = Math.min(widthRatio, heightRatio);
 
-    return { width, height };
+    return {
+        width: origWidth * scale,
+        height: origHeight * scale,
+    };
 };
 
 /**
@@ -331,8 +324,8 @@ export const generateVGMPdf = async (vgmData, exporter) => {
     if (exporter.head) {
         try {
             const headerData = await getImageData(exporter.head);
-            // Calculate dimensions preserving aspect ratio, max width = contentWidth, max height = 22mm
-            const dims = getScaledDimensions(headerData.width, headerData.height, contentWidth, 22);
+            // Calculate dimensions preserving aspect ratio, max width = contentWidth, max height = 38mm
+            const dims = getScaledDimensions(headerData.width, headerData.height, contentWidth, 38);
             // Center the header
             const headerX = (pageWidth - dims.width) / 2;
             doc.addImage(headerData.base64, "PNG", headerX, currentY, dims.width, dims.height);
@@ -476,8 +469,8 @@ export const generateVGMPdf = async (vgmData, exporter) => {
     if (exporter.sign) {
         try {
             const signData = await getImageData(exporter.sign);
-            // Calculate dimensions preserving aspect ratio, max width = 45mm, max height = 16mm
-            const signDims = getScaledDimensions(signData.width, signData.height, 45, 16);
+            // Calculate dimensions preserving aspect ratio, max width = 60mm, max height = 24mm
+            const signDims = getScaledDimensions(signData.width, signData.height, 60, 24);
             doc.addImage(signData.base64, "PNG", signatureX, currentY, signDims.width, signDims.height);
             currentY += signDims.height + 2;
         } catch (error) {
@@ -521,8 +514,8 @@ export const generateVGMPdf = async (vgmData, exporter) => {
     if (exporter.foot) {
         try {
             const footerData = await getImageData(exporter.foot);
-            // Calculate dimensions preserving aspect ratio, max width = contentWidth, max height = 30mm
-            const footerDims = getScaledDimensions(footerData.width, footerData.height, contentWidth, 30);
+            // Calculate dimensions preserving aspect ratio, max width = contentWidth, max height = 38mm
+            const footerDims = getScaledDimensions(footerData.width, footerData.height, contentWidth, 38);
             // Center horizontally to match content width
             const footerX = (pageWidth - footerDims.width) / 2;
             const footerY = pageHeight - footerDims.height - 4;
@@ -539,4 +532,33 @@ export const generateVGMPdf = async (vgmData, exporter) => {
     return filename;
 };
 
-export default { generateVGMPdf, EXPORTERS };
+const CUSTOM_EXPORTERS_STORAGE_KEY = "vgm_custom_exporters_v1";
+
+/**
+ * Load user-added exporters (header/footer/sign base64 images) from localStorage.
+ */
+export const loadCustomExporters = () => {
+    try {
+        const raw = localStorage.getItem(CUSTOM_EXPORTERS_STORAGE_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+};
+
+/**
+ * Persist user-added exporters to localStorage.
+ */
+export const saveCustomExporters = (list) => {
+    try {
+        localStorage.setItem(CUSTOM_EXPORTERS_STORAGE_KEY, JSON.stringify(list || []));
+    } catch (err) {
+        throw new Error(
+            "Unable to save exporter images in browser storage (storage limit reached). Please use smaller PNG/JPG files or delete unused custom exporters."
+        );
+    }
+};
+
+export default { generateVGMPdf, EXPORTERS, loadCustomExporters, saveCustomExporters };

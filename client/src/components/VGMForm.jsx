@@ -30,9 +30,15 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import ImagePreview from "../gallery/ImagePreview.jsx";
 import VGMDownload from "./VGMDownload.jsx";
-import { generateVGMPdf, EXPORTERS } from "../utils/VGMPdfGenerator.js";
+import {
+  generateVGMPdf,
+  EXPORTERS,
+  loadCustomExporters,
+  saveCustomExporters,
+} from "../utils/VGMPdfGenerator.js";
 import useFormWorkTracker from "../hooks/useFormWorkTracker.js";
 import EximDocumentPicker from "./common/EximDocumentPicker.jsx";
+import ExporterLetterheadModal from "./common/ExporterLetterheadModal.jsx";
 import {
   listAllEximDocuments,
   fetchSingleEximDocumentPdf,
@@ -291,6 +297,12 @@ const VGMForm = ({
   const [submittedVGMData, setSubmittedVGMData] = useState(null);
   const [selectedExporter, setSelectedExporter] = useState("");
   const [generatingExporterPdf, setGeneratingExporterPdf] = useState(false);
+  const [customExporters, setCustomExporters] = useState(() => loadCustomExporters());
+  const [showExporterModal, setShowExporterModal] = useState(false);
+  const allExporters = useMemo(
+    () => [...EXPORTERS, ...customExporters],
+    [customExporters]
+  );
   const [fetchingAuthLetter, setFetchingAuthLetter] = useState(false);
   // Last authority letter auto-attached from the Exim Directory (kept across booking copy / container switch)
   const directoryAuthLetterRef = useRef(null);
@@ -1127,19 +1139,14 @@ const VGMForm = ({
     });
   };
 
-  // Handle exporter-specific PDF download
-  const handleExporterPdfDownload = async (exporterKey) => {
-    if (!exporterKey) return;
+  const handleSaveCustomExporters = (nextList) => {
+    saveCustomExporters(nextList);
+    setCustomExporters(nextList);
+  };
 
-    const exporter = EXPORTERS.find((e) => e.key === exporterKey);
-    if (!exporter) {
-      enqueueSnackbar("Invalid exporter selected", { variant: "error" });
-      return;
-    }
-
-    setSelectedExporter(exporterKey);
+  const downloadPdfForExporterObj = async (exporter) => {
+    if (!exporter) return;
     setGeneratingExporterPdf(true);
-
     try {
       const filename = await generateVGMPdf(formik.values, exporter);
       enqueueSnackbar(`PDF generated: ${filename}`, { variant: "success" });
@@ -1147,8 +1154,26 @@ const VGMForm = ({
     } catch (error) {
       console.error("PDF generation error:", error);
       enqueueSnackbar("Failed to generate PDF. Please try again.", { variant: "error" });
+      throw error;
     } finally {
       setGeneratingExporterPdf(false);
+    }
+  };
+
+  // Handle exporter-specific PDF download
+  const handleExporterPdfDownload = async (exporterKey) => {
+    if (!exporterKey) return;
+
+    const exporter = allExporters.find((e) => e.key === exporterKey);
+    if (!exporter) {
+      enqueueSnackbar("Invalid exporter selected", { variant: "error" });
+      return;
+    }
+
+    setSelectedExporter(exporterKey);
+    try {
+      await downloadPdfForExporterObj(exporter);
+    } finally {
       setSelectedExporter("");
     }
   };
@@ -1412,7 +1437,7 @@ const VGMForm = ({
               const szOpt = CONTAINER_SIZES.find(s => String(s.label).includes(sizeMatch[0]));
               if (szOpt) sz = szOpt.value;
             }
-            
+
             if (fullType.includes("STANDARD DRY") || fullType.includes("STD DRY") || fullType.includes("STANDERED DRY")) {
               tp = "GPC";
             } else if (fullType.includes("OPEN TOP") || fullType.includes("OTP")) {
@@ -2125,9 +2150,9 @@ const VGMForm = ({
               onUploadLocal={
                 eximPickerSlot
                   ? () => {
-                      const inputEl = vgmFileInputRefs.current[eximPickerSlot.value];
-                      if (inputEl) inputEl.click();
-                    }
+                    const inputEl = vgmFileInputRefs.current[eximPickerSlot.value];
+                    if (inputEl) inputEl.click();
+                  }
                   : undefined
               }
             />
@@ -2161,7 +2186,26 @@ const VGMForm = ({
                       {exporter.label}
                     </option>
                   ))}
+                  {customExporters.length > 0 && (
+                    <optgroup label="Custom Exporters">
+                      {customExporters.map((exporter) => (
+                        <option key={exporter.key} value={exporter.key}>
+                          {exporter.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => setShowExporterModal(true)}
+                  disabled={generatingExporterPdf || loading}
+                  style={{ padding: "9px 14px", borderRadius: "8px", fontWeight: 600 }}
+                >
+                  + Add / Manage Exporter
+                  {customExporters.length > 0 ? ` (${customExporters.length})` : ""}
+                </button>
                 {generatingExporterPdf && (
                   <span style={{ color: "#10b981", fontSize: "0.9rem" }}>
                     ⏳ Generating PDF...
@@ -2221,6 +2265,15 @@ const VGMForm = ({
           </div>
         </form>
       </div>
+
+      {/* Add / Manage Custom Exporter Letterheads (Header, Footer, Sign) */}
+      <ExporterLetterheadModal
+        open={showExporterModal}
+        onClose={() => setShowExporterModal(false)}
+        customExporters={customExporters}
+        onSaveExporters={handleSaveCustomExporters}
+        onDownloadWithExporter={downloadPdfForExporterObj}
+      />
 
       {/* VGM Download Modal for Individual Exporters */}
       {showVGMDownload && submittedVGMData && (
