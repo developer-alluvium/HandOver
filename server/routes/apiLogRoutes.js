@@ -19,12 +19,27 @@ import {
 } from "../controllers/apiLogController.js";
 import auditMiddleware from "../middleware/auditTrail.js";
 import { upsertOdexWorkSession } from "../services/auditTrailService.js";
+import { fetchDocumentBase64 } from "../utils/fetchDocumentHelper.js";
 
 const router = express.Router();
 
 router.post("/audit/session/ping", async (req, res) => {
   await upsertOdexWorkSession(req.body || {});
   return res.json({ success: true });
+});
+
+// Proxy download for Exim Export S3/HTTP documents (PDF or image) as base64
+router.post("/fetch-document", async (req, res) => {
+  try {
+    const data = await fetchDocumentBase64(req.body?.url);
+    return res.json({ success: true, data });
+  } catch (error) {
+    const status = error.statusCode || error.response?.status || 500;
+    return res.status(status).json({
+      success: false,
+      error: error.message || "Failed to fetch document",
+    });
+  }
 });
 
 // Third-party API endpoints

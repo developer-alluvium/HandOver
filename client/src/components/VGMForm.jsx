@@ -32,6 +32,11 @@ import ImagePreview from "../gallery/ImagePreview.jsx";
 import VGMDownload from "./VGMDownload.jsx";
 import { generateVGMPdf, EXPORTERS } from "../utils/VGMPdfGenerator.js";
 import useFormWorkTracker from "../hooks/useFormWorkTracker.js";
+import EximDocumentPicker from "./common/EximDocumentPicker.jsx";
+import {
+  listAllEximDocuments,
+  fetchSingleEximDocumentPdf,
+} from "../utils/eximDocumentFetcher.js";
 
 const EXIM_API_BASE = "https://eximbot.alvision.in/export/api";
 
@@ -270,6 +275,15 @@ const VGMForm = ({
   const [selectedContainerNo, setSelectedContainerNo] = useState("");
 
   const [attachments, setAttachments] = useState([]);
+  const [eximPickerSlot, setEximPickerSlot] = useState(null);
+  const [eximPickerBusyUrl, setEximPickerBusyUrl] = useState(null);
+  const [eximPickerError, setEximPickerError] = useState("");
+  const eximUrlCacheRef = useRef(new Map());
+  const vgmFileInputRefs = useRef({});
+  const eximDocuments = useMemo(
+    () => listAllEximDocuments(fetchedJobData),
+    [fetchedJobData]
+  );
   const [isEditMode, setIsEditMode] = useState(editMode);
   const [requestData, setRequestData] = useState(existingRequest);
   const [isPdfDownloaded, setIsPdfDownloaded] = useState(false);
@@ -896,6 +910,40 @@ const VGMForm = ({
   const removeAttachment = (attTitle) => {
     if (attTitle === "AUTH_LETTER") directoryAuthLetterRef.current = null;
     setAttachments((prev) => prev.filter((att) => att.attTitle !== attTitle));
+  };
+
+  const handleSelectEximDocForVgm = async (doc) => {
+    if (!eximPickerSlot || !doc?.url) return;
+    setEximPickerError("");
+    setEximPickerBusyUrl(doc.url);
+    try {
+      const { base64 } = await fetchSingleEximDocumentPdf(
+        doc.url,
+        vgmAPI.fetchDocument,
+        eximUrlCacheRef.current
+      );
+      const attTitle = eximPickerSlot.value;
+      if (attTitle === "AUTH_LETTER") directoryAuthLetterRef.current = null;
+      const newAttachment = {
+        attNm: doc.name || "document.pdf",
+        attData: base64,
+        attTitle,
+      };
+      setAttachments((prev) => [
+        ...prev.filter((att) => att.attTitle !== attTitle),
+        newAttachment,
+      ]);
+      enqueueSnackbar(`Attached "${doc.displayName}" from Exim Export`, {
+        variant: "success",
+      });
+      setEximPickerSlot(null);
+    } catch (err) {
+      const msg = err?.message || "Failed to fetch document from Exim Export";
+      setEximPickerError(msg);
+      enqueueSnackbar(msg, { variant: "error" });
+    } finally {
+      setEximPickerBusyUrl(null);
+    }
   };
 
   /**
@@ -1978,18 +2026,38 @@ const VGMForm = ({
 
                   {/* 2. Choose File Button (Hide if file exists to rely on ImagePreview delete for clearing) */}
                   {!attachments.find((a) => a.attTitle === type.value) && (
-                    <label
-                      className="btn btn-sm btn-outline"
-                      style={{ marginBottom: 0, marginRight: "10px" }}
-                    >
-                      Choose File
-                      <input
-                        type="file"
-                        accept=".pdf"
-                        hidden
-                        onChange={(e) => handleFileUpload(e, type.value)}
-                      />
-                    </label>
+                    <>
+                      <label
+                        className="btn btn-sm btn-outline"
+                        style={{ marginBottom: 0, marginRight: "10px" }}
+                      >
+                        Choose File
+                        <input
+                          ref={(el) => (vgmFileInputRefs.current[type.value] = el)}
+                          type="file"
+                          accept=".pdf"
+                          hidden
+                          onChange={(e) => handleFileUpload(e, type.value)}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        style={{ marginRight: "10px" }}
+                        title={
+                          eximDocuments.length > 0
+                            ? `Pick from ${eximDocuments.length} Exim Export document(s)`
+                            : "Search a Job No first to load Exim Export documents"
+                        }
+                        onClick={() => {
+                          setEximPickerError("");
+                          setEximPickerSlot(type);
+                        }}
+                      >
+                        Select from Exim
+                        {eximDocuments.length > 0 ? ` (${eximDocuments.length})` : ""}
+                      </button>
+                    </>
                   )}
 
                   {/* Fetch authority letter (CHA Appointment Form) from Exim Directory by Shipper Name */}
@@ -2042,6 +2110,27 @@ const VGMForm = ({
                 </div>
               </div>
             ))}
+
+            <EximDocumentPicker
+              open={Boolean(eximPickerSlot)}
+              onClose={() => {
+                setEximPickerSlot(null);
+                setEximPickerError("");
+              }}
+              slotLabel={eximPickerSlot?.label || ""}
+              documents={eximDocuments}
+              busyUrl={eximPickerBusyUrl}
+              error={eximPickerError}
+              onSelectDocument={handleSelectEximDocForVgm}
+              onUploadLocal={
+                eximPickerSlot
+                  ? () => {
+                      const inputEl = vgmFileInputRefs.current[eximPickerSlot.value];
+                      if (inputEl) inputEl.click();
+                    }
+                  : undefined
+              }
+            />
           </div>
 
           {/* Actions */}

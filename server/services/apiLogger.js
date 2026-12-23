@@ -2,6 +2,15 @@
 import ApiLog from "../models/ApiLog.js";
 import axios from "axios";
 
+const ATTACHMENT_UNSET_FIELDS = {
+  "request.body.vgmWbAttList": "",
+  "request.body.attachments": "",
+  "request.body.attList": "",
+  "response.data.vgmWbAttList": "",
+  "response.data.attachments": "",
+  "response.data.attList": "",
+};
+
 export class ApiLogger {
   static async findLatestVgmLog(bookNo, cntnrNo, { selectFields = null, lookbackDays = 30 } = {}) {
     const trimmedBook = String(bookNo || "").trim();
@@ -40,11 +49,9 @@ export class ApiLogger {
     );
   }
 
-  static isLogVerified(log) {
-    if (!log) return false;
-    if (log.status === "cancelled") return false;
+  static isResponseVerified(responseData = {}) {
+    if (!responseData || typeof responseData !== "object") return false;
 
-    const responseData = log.response?.data || {};
     const cntnrStatus = responseData.cntnrStatus || "";
     if (typeof cntnrStatus === "string") {
       const s = cntnrStatus.toLowerCase();
@@ -58,6 +65,13 @@ export class ApiLogger {
     }
 
     return false;
+  }
+
+  static isLogVerified(log) {
+    if (!log) return false;
+    if (log.status === "cancelled") return false;
+
+    return ApiLogger.isResponseVerified(log.response?.data);
   }
 
   static async logAndForward(moduleName, requestData, logId = null) {
@@ -127,18 +141,27 @@ export class ApiLogger {
       });
 
       const timeTaken = Date.now() - startTime;
+      const shouldDeleteAttachments =
+        moduleName === "VGM_SUBMISSION" && ApiLogger.isResponseVerified(response.data);
 
-      // Update log with response
-      await ApiLog.findByIdAndUpdate(currentLogId, {
-        response: {
-          statusCode: response.status,
-          data: response.data,
-          headers: response.headers,
-          timeTaken,
-          timestamp: new Date(),
+      // Update log with response (and remove base64 attachments once verified)
+      const updatePayload = {
+        $set: {
+          response: {
+            statusCode: response.status,
+            data: response.data,
+            headers: response.headers,
+            timeTaken,
+            timestamp: new Date(),
+          },
+          status: "success",
         },
-        status: "success",
-      });
+      };
+      if (shouldDeleteAttachments) {
+        updatePayload.$unset = ATTACHMENT_UNSET_FIELDS;
+      }
+
+      await ApiLog.findByIdAndUpdate(currentLogId, updatePayload);
 
       return {
         success: true,

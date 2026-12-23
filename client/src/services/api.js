@@ -65,6 +65,7 @@ export const vgmAPI = {
     api.put(`vgm/requests/${vgmId}`, updateData),
   getRequestById: (vgmId) => api.get(`vgm/requests/${vgmId}`),
   cancelRequest: (vgmId) => api.put(`vgm/requests/${vgmId}/cancel`),
+  fetchDocument: (url) => api.post("fetch-document", { url }),
 };
 
 export const logAPI = {

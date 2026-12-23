@@ -411,3 +411,156 @@ export const fetchEximDocsForCodes = async ({
 
   return settled.filter(Boolean);
 };
+
+const KNOWN_EXIM_DOC_FIELDS = [
+  { field: "booking_copy", label: "Booking Copy" },
+  { field: "bookingUpload", label: "Booking Copy" },
+  { field: "invoiceUpload", label: "Invoice" },
+  { field: "packingListUpload", label: "Packing List" },
+  { field: "manualVgmUpload", label: "VGM (Manual)" },
+  { field: "odexVgmUpload", label: "VGM (ODeX)" },
+  { field: "leoUpload", label: "LEO / Shipping Bill" },
+  { field: "odexEsbUpload", label: "e-SB Copy" },
+  { field: "assessmentCopy", label: "Assessment Copy" },
+  { field: "clpUpload", label: "Container Load Plan (CLP)" },
+  { field: "stuffingSheetUpload", label: "Stuffing Sheet" },
+  { field: "shippingInstructionsUpload", label: "Shipping Instructions (SI)" },
+  { field: "eGatePassUpload", label: "e-Gate Pass" },
+  { field: "completionCopyUpload", label: "Completion Copy" },
+  { field: "forwardingNoteDocUpload", label: "Forwarding Note" },
+  { field: "handoverImageUpload", label: "Handover Document" },
+  { field: "otherDocUpload", label: "Other Document" },
+];
+
+const JOB_DOCUMENT_KEYS = [
+  { key: "invoice", label: "Invoice" },
+  { key: "packing_list", label: "Packing List" },
+  { key: "leo_copy", label: "LEO Copy" },
+];
+
+const guessIsPdfUrl = (url = "") => {
+  const clean = String(url).split("?")[0].toLowerCase();
+  return clean.endsWith(".pdf");
+};
+
+/**
+ * List ALL unique uploaded HTTP/HTTPS documents available on an Exim Export job
+ * so users can manually pick any document for any VGM / e-SB / Form 13 slot.
+ */
+export const listAllEximDocuments = (job) => {
+  if (!job || typeof job !== "object") return [];
+
+  const seen = new Set();
+  const docs = [];
+
+  const pushDoc = ({ url, name, rawName, source, label, docType = "" }) => {
+    const cleanUrl = typeof url === "string" ? url.trim() : "";
+    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl) || seen.has(cleanUrl)) return;
+    seen.add(cleanUrl);
+
+    const fileName = cleanPdfFileName(rawName || name || cleanUrl, "document.pdf");
+    docs.push({
+      id: `${source}_${docs.length}`,
+      url: cleanUrl,
+      name: fileName,
+      displayName: label || rawName || fileName,
+      rawName: rawName || fileName,
+      source,
+      docType: docType ? String(docType).toUpperCase().trim() : "",
+      isPdf: guessIsPdfUrl(cleanUrl),
+    });
+  };
+
+  // 1. eSanchit Documents
+  if (Array.isArray(job.eSanchitDocuments)) {
+    job.eSanchitDocuments.forEach((doc) => {
+      if (!doc?.fileUrl) return;
+      const rawName = doc.icegateFilename || doc.icegateFileName || doc.documentName || "";
+      const docType = doc.documentType || "";
+      pushDoc({
+        url: doc.fileUrl,
+        rawName,
+        label: doc.documentName || rawName || docType || "eSanchit Document",
+        source: "eSanchit",
+        docType,
+      });
+    });
+  }
+
+  // 2. Top-level & Operation Status Detail known fields
+  const statusList = getStatusDetailsList(job);
+  KNOWN_EXIM_DOC_FIELDS.forEach(({ field, label }) => {
+    extractUrls(job[field]).forEach((u) => {
+      pushDoc({ url: u, rawName: u, label, source: "Job" });
+    });
+    statusList.forEach((sd) => {
+      extractUrls(sd[field]).forEach((u) => {
+        pushDoc({ url: u, rawName: u, label, source: "Operation" });
+      });
+    });
+  });
+
+  // 3. Status Detail custom documents
+  statusList.forEach((sd) => {
+    if (Array.isArray(sd.otherDocsCustom)) {
+      sd.otherDocsCustom.forEach((item) => {
+        if (!item?.url) return;
+        pushDoc({
+          url: item.url,
+          rawName: item.name || item.url,
+          label: item.name || "Custom Document",
+          source: "Custom",
+        });
+      });
+    }
+  });
+
+  // 4. job.documents map (invoice, packing_list, leo_copy, plus any other URL fields)
+  if (job.documents && typeof job.documents === "object") {
+    const knownKeys = new Set(JOB_DOCUMENT_KEYS.map((k) => k.key));
+    JOB_DOCUMENT_KEYS.forEach(({ key, label }) => {
+      extractUrls(job.documents[key]).forEach((u) => {
+        pushDoc({ url: u, rawName: u, label, source: "Job Doc" });
+      });
+    });
+    Object.entries(job.documents).forEach(([key, val]) => {
+      if (knownKeys.has(key)) return;
+      extractUrls(val).forEach((u) => {
+        pushDoc({
+          url: u,
+          rawName: u,
+          label: key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+          source: "Job Doc",
+        });
+      });
+    });
+  }
+
+  return docs;
+};
+
+/**
+ * Fetch a single Exim Export document URL via backend proxy, convert image -> PDF if needed,
+ * validate ODeX 5 MB limit, and return { base64, sizeBytes }.
+ */
+export const fetchSingleEximDocumentPdf = async (url, fetchDocumentFn, urlCache = null) => {
+  if (!url) {
+    throw new Error("Invalid document URL");
+  }
+  if (urlCache && urlCache.has(url)) {
+    const cached = urlCache.get(url);
+    if (cached?.base64) return cached;
+  }
+
+  const res = await fetchDocumentFn(url);
+  const docData = res?.data?.data || res?.data;
+  const converted = await ensurePdfBase64Payload(docData);
+  if (!converted?.base64) {
+    throw new Error("Document could not be converted to a valid PDF under 5 MB.");
+  }
+
+  if (urlCache) {
+    urlCache.set(url, converted);
+  }
+  return converted;
+};

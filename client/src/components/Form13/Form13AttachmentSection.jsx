@@ -21,7 +21,11 @@ import {
   Delete as DeleteIcon,
   CheckCircle as CheckCircleIcon,
   CloudUpload as UploadIcon,
+  FolderOpen as FolderOpenIcon,
 } from '@mui/icons-material';
+import { form13API } from '../../services/form13API';
+import EximDocumentPicker from '../common/EximDocumentPicker';
+import { fetchSingleEximDocumentPdf } from '../../utils/eximDocumentFetcher';
 
 const ALL_DOC_TYPES = {
   BOOKING_COPY: "Booking Copy",
@@ -55,8 +59,14 @@ const Form13AttachmentSection = ({
   formData,
   onFormDataChange,
   requiredAttachments = [],
+  eximDocuments = [],
+  eximUrlCache = null,
 }) => {
   const [selectedNewType, setSelectedNewType] = React.useState('');
+  const [eximPickerSlot, setEximPickerSlot] = React.useState(null);
+  const [eximPickerBusyUrl, setEximPickerBusyUrl] = React.useState(null);
+  const [eximPickerError, setEximPickerError] = React.useState('');
+  const fileInputRefs = React.useRef({});
 
   React.useEffect(() => {
     // Find the booking copy attachment (with valid content)
@@ -255,6 +265,59 @@ const Form13AttachmentSection = ({
     onFormDataChange('attachments', '', newFiles);
   };
 
+  const handleSelectEximDoc = async (doc) => {
+    if (!eximPickerSlot?.code || !doc?.url) return;
+    setEximPickerError('');
+    setEximPickerBusyUrl(doc.url);
+    try {
+      const { base64, sizeBytes } = await fetchSingleEximDocumentPdf(
+        doc.url,
+        form13API.fetchDocument,
+        eximUrlCache
+      );
+      const docCode = eximPickerSlot.code;
+      const isMandatory = mandatoryCodes.includes(docCode);
+      const newAtt = {
+        title: docCode,
+        attTitle: docCode,
+        name: doc.name || 'document.pdf',
+        attNm: doc.name || 'document.pdf',
+        attDesc: `${ALL_DOC_TYPES[docCode] || docCode} Document`,
+        attData: base64,
+        sizeBytes,
+        fileUrl: doc.url,
+        attReqId: '',
+      };
+      let otherAttachments;
+      if (isMandatory) {
+        otherAttachments = formData.attachments.filter((att) => {
+          const attTitle = att.title || att.attTitle;
+          if (isPackingList(docCode) && isPackingList(attTitle)) return false;
+          if (isCNTRLoadPlan(docCode) && isCNTRLoadPlan(attTitle)) return false;
+          return attTitle !== docCode;
+        });
+      } else {
+        const alreadyExists = formData.attachments.some(
+          (att) =>
+            (att.title || att.attTitle) === docCode &&
+            (att.name || att.attNm) === newAtt.attNm
+        );
+        if (alreadyExists) {
+          setEximPickerError('This file is already attached for this document type.');
+          return;
+        }
+        otherAttachments = formData.attachments;
+      }
+      onFormDataChange('attachments', '', [...otherAttachments, newAtt]);
+      setSelectedNewType('');
+      setEximPickerSlot(null);
+    } catch (err) {
+      setEximPickerError(err?.message || 'Failed to fetch document from Exim Export');
+    } finally {
+      setEximPickerBusyUrl(null);
+    }
+  };
+
   const getUploadedFileForType = (docCode) => {
     return formData.attachments.find(att => {
       const attTitle = att.title || att.attTitle;
@@ -339,11 +402,29 @@ const Form13AttachmentSection = ({
                           >
                             Choose File
                             <input
+                              ref={(el) => (fileInputRefs.current[docCode] = el)}
                               type="file"
                               hidden
                               accept=".pdf"
                               onChange={(e) => handleFileSelect(e, docCode)}
                             />
+                          </Button>
+                          <Button
+                            variant="outlined"
+                            size="small"
+                            startIcon={<FolderOpenIcon fontSize="small" />}
+                            onClick={() => {
+                              setEximPickerError('');
+                              setEximPickerSlot({ code: docCode, name: row.name || ALL_DOC_TYPES[docCode] || docCode });
+                            }}
+                            title={
+                              eximDocuments.length > 0
+                                ? `Select from ${eximDocuments.length} Exim Export document(s)`
+                                : 'Search a Job No first to load Exim Export documents'
+                            }
+                            sx={{ textTransform: 'none', borderRadius: '4px', fontSize: '0.75rem' }}
+                          >
+                            From Exim{eximDocuments.length > 0 ? ` (${eximDocuments.length})` : ''}
                           </Button>
                           <Typography variant="caption" sx={{ color: '#9e9e9e' }}>
                             No file chosen
@@ -388,32 +469,70 @@ const Form13AttachmentSection = ({
                 </FormControl>
               </TableCell>
               <TableCell>
-                <Button
-                  variant="contained"
-                  component="label"
-                  size="small"
-                  disabled={!selectedNewType}
-                  startIcon={<UploadIcon />}
-                  sx={{
-                    textTransform: 'none',
-                    bgcolor: selectedNewType ? '#1a237e' : '#bdbdbd',
-                    '&:hover': { bgcolor: '#121858' }
-                  }}
-                >
-                  Upload
-                  <input
-                    type="file"
-                    hidden
-                    accept=".pdf"
-                    onChange={(e) => handleFileSelect(e, selectedNewType)}
-                  />
-                </Button>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                  <Button
+                    variant="contained"
+                    component="label"
+                    size="small"
+                    disabled={!selectedNewType}
+                    startIcon={<UploadIcon />}
+                    sx={{
+                      textTransform: 'none',
+                      bgcolor: selectedNewType ? '#1a237e' : '#bdbdbd',
+                      '&:hover': { bgcolor: '#121858' }
+                    }}
+                  >
+                    Upload
+                    <input
+                      ref={(el) => (fileInputRefs.current.__custom__ = el)}
+                      type="file"
+                      hidden
+                      accept=".pdf"
+                      onChange={(e) => handleFileSelect(e, selectedNewType)}
+                    />
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    disabled={!selectedNewType}
+                    startIcon={<FolderOpenIcon fontSize="small" />}
+                    onClick={() => {
+                      setEximPickerError('');
+                      setEximPickerSlot({ code: selectedNewType, name: ALL_DOC_TYPES[selectedNewType] || selectedNewType });
+                    }}
+                    sx={{ textTransform: 'none' }}
+                  >
+                    From Exim{eximDocuments.length > 0 ? ` (${eximDocuments.length})` : ''}
+                  </Button>
+                </Box>
               </TableCell>
               <TableCell />
             </TableRow>
           </TableBody>
         </Table>
       </TableContainer>
+
+      <EximDocumentPicker
+        open={Boolean(eximPickerSlot)}
+        onClose={() => {
+          setEximPickerSlot(null);
+          setEximPickerError('');
+        }}
+        slotLabel={eximPickerSlot?.name || ''}
+        documents={eximDocuments}
+        busyUrl={eximPickerBusyUrl}
+        error={eximPickerError}
+        onSelectDocument={handleSelectEximDoc}
+        onUploadLocal={
+          eximPickerSlot
+            ? () => {
+                const isCustom = !mandatoryCodes.includes(eximPickerSlot.code);
+                const inputEl = fileInputRefs.current[isCustom ? '__custom__' : eximPickerSlot.code];
+                if (inputEl) inputEl.click();
+              }
+            : undefined
+        }
+      />
     </Box>
   );
 };

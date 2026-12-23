@@ -51,6 +51,7 @@ import {
 import {
   collectEximDocumentsForForm13,
   fetchEximDocsForCodes,
+  listAllEximDocuments,
 } from "../../utils/eximDocumentFetcher";
 import "../../styles/Form13.scss";
 
@@ -74,6 +75,7 @@ const Form13 = () => {
   const [jobNoSearch, setJobNoSearch] = useState("");
   const [loadingJob, setLoadingJob] = useState(false);
   const [eximJobVersion, setEximJobVersion] = useState(0);
+  const [eximDocuments, setEximDocuments] = useState([]);
   const eximDocUrlsRef = useRef({});
   const eximUrlCacheRef = useRef(new Map());
 
@@ -953,6 +955,7 @@ const Form13 = () => {
         const eximDocUrls = collectEximDocumentsForForm13(job);
         eximDocUrlsRef.current = eximDocUrls;
         eximUrlCacheRef.current = new Map();
+        setEximDocuments(listAllEximDocuments(job));
 
         const fetchedAttachments = await fetchEximDocsForCodes({
           codes: mandatoryCodes,
@@ -2737,6 +2740,8 @@ const Form13 = () => {
             onFormDataChange={handleFormDataChange}
             requiredAttachments={getRequiredAttachments()}
             validationErrors={validationErrors}
+            eximDocuments={eximDocuments}
+            eximUrlCache={eximUrlCacheRef.current}
           />
 
           {/* Bottom Action Bar */}

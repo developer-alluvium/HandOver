@@ -6,6 +6,8 @@ import {
   MAX_RECOMMENDED_TOTAL_MB,
 } from "../../utils/esbValidations";
 import { esbAPI } from "../../services/esbAPI";
+import EximDocumentPicker from "../common/EximDocumentPicker";
+import { fetchSingleEximDocumentPdf } from "../../utils/eximDocumentFetcher";
 
 const ESBAttachmentSection = ({
   attachments = [],
@@ -21,10 +23,15 @@ const ESBAttachmentSection = ({
   readOnly = false,
   docConfigs: propDocConfigs,
   onDocConfigsChange,
+  eximDocuments = [],
+  eximUrlCache = null,
 }) => {
   const [docConfigs, setDocConfigs] = useState(propDocConfigs || ESB_ATTACHMENT_CONFIG);
   const [uploadError, setUploadError] = useState("");
   const [loadingConfig, setLoadingConfig] = useState(false);
+  const [eximPickerDocType, setEximPickerDocType] = useState(null);
+  const [eximPickerBusyUrl, setEximPickerBusyUrl] = useState(null);
+  const [eximPickerError, setEximPickerError] = useState("");
   const fileInputRefs = useRef({});
 
   // Sync with propDocConfigs if passed from parent
@@ -176,6 +183,43 @@ const ESBAttachmentSection = ({
     updateAttachments(updated);
   };
 
+  // Attach a document selected from the Exim Export document picker
+  const handleSelectEximDoc = async (doc) => {
+    if (!eximPickerDocType || !doc?.url) return;
+    setEximPickerError("");
+    setEximPickerBusyUrl(doc.url);
+    try {
+      const { base64, sizeBytes } = await fetchSingleEximDocumentPdf(
+        doc.url,
+        esbAPI.fetchDocument,
+        eximUrlCache
+      );
+      const docType = eximPickerDocType;
+      const existing = attachments.filter((a) => a.attTitle !== docType.code);
+      const newAtt = {
+        attNm: doc.name || "document.pdf",
+        attTitle: docType.code,
+        attDesc: docType.defaultDesc || `${docType.title} document`,
+        attData: base64,
+        sizeBytes,
+        fileUrl: doc.url,
+      };
+      updateAttachments([...existing, newAtt]);
+      if (setAttachmentErrors && errors[docType.code]) {
+        setAttachmentErrors((prev) => {
+          const clone = { ...prev };
+          delete clone[docType.code];
+          return clone;
+        });
+      }
+      setEximPickerDocType(null);
+    } catch (err) {
+      setEximPickerError(err?.message || "Failed to fetch document from Exim Export");
+    } finally {
+      setEximPickerBusyUrl(null);
+    }
+  };
+
   // Preview uploaded PDF in a new tab
   const handlePreviewPdf = (att) => {
     if (!att || !att.attData) return;
@@ -307,6 +351,27 @@ const ESBAttachmentSection = ({
               <div className="dropzone-hint">Only PDF format • Max 5.0 MB</div>
             </div>
 
+            {!readOnly && (
+              <div style={{ marginTop: "6px", display: "flex", justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => {
+                    setEximPickerError("");
+                    setEximPickerDocType(docType);
+                  }}
+                  title={
+                    eximDocuments.length > 0
+                      ? `Select from ${eximDocuments.length} Exim Export document(s)`
+                      : "Search a Job No first to load Exim Export documents"
+                  }
+                >
+                  Select from Exim
+                  {eximDocuments.length > 0 ? ` (${eximDocuments.length})` : ""}
+                </button>
+              </div>
+            )}
+
             {hasError && (
               <div className="card-slot-error">
                 <span>⚠️ {errors[docType.code]}</span>
@@ -363,6 +428,18 @@ const ESBAttachmentSection = ({
                     title="Replace with another PDF file"
                   >
                     Replace
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => {
+                      setEximPickerError("");
+                      setEximPickerDocType(docType);
+                    }}
+                    title="Replace with a document from Exim Export"
+                  >
+                    From Exim
                   </button>
 
                   <button
@@ -480,6 +557,31 @@ const ESBAttachmentSection = ({
           {optionalConfigs.map((cfg) => renderAttachmentCard(cfg))}
         </div>
       </div>
+
+      <EximDocumentPicker
+        open={Boolean(eximPickerDocType)}
+        onClose={() => {
+          setEximPickerDocType(null);
+          setEximPickerError("");
+        }}
+        slotLabel={
+          eximPickerDocType
+            ? `${eximPickerDocType.title} (${eximPickerDocType.code})`
+            : ""
+        }
+        documents={eximDocuments}
+        busyUrl={eximPickerBusyUrl}
+        error={eximPickerError}
+        onSelectDocument={handleSelectEximDoc}
+        onUploadLocal={
+          eximPickerDocType
+            ? () => {
+                const inputEl = fileInputRefs.current[eximPickerDocType.code];
+                if (inputEl) inputEl.click();
+              }
+            : undefined
+        }
+      />
     </div>
   );
 };

@@ -18,6 +18,7 @@ import {
 import {
   collectEximDocumentsForESB,
   fetchEximDocsForCodes,
+  listAllEximDocuments,
 } from "../../utils/eximDocumentFetcher";
 import "../../styles/ESB.scss";
 import axios from "axios";
@@ -48,6 +49,7 @@ const ESB = () => {
   // Job Search State
   const [jobNoSearch, setJobNoSearch] = useState("");
   const [eximJobVersion, setEximJobVersion] = useState(0);
+  const [eximDocuments, setEximDocuments] = useState([]);
   const eximDocUrlsRef = useRef({});
   const eximUrlCacheRef = useRef(new Map());
 
@@ -500,6 +502,7 @@ const ESB = () => {
         const eximDocUrls = collectEximDocumentsForESB(job);
         eximDocUrlsRef.current = eximDocUrls;
         eximUrlCacheRef.current = new Map();
+        setEximDocuments(listAllEximDocuments(job));
 
         let activeDocConfigs = docConfigs;
         const cleanAttBnf = (matchedBnf || formData.bnfCode || "").trim().split(/[\s-]+/)[0].toUpperCase();
@@ -1168,6 +1171,8 @@ const ESB = () => {
           setAttachmentErrors={setAttachmentErrors}
           docConfigs={docConfigs}
           onDocConfigsChange={setDocConfigs}
+          eximDocuments={eximDocuments}
+          eximUrlCache={eximUrlCacheRef.current}
         />
       </div>
 
