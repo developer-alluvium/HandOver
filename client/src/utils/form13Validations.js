@@ -9,6 +9,16 @@
 
 // Regex Patterns based on API Spreadsheet Validation
 export const alphanumericPattern = /^[A-Za-z0-9+./_ -]*$/;
+
+/**
+ * Strip all special characters (keeping only letters, numbers, and single spaces).
+ * Used for consigneeAddr and cargoDesc to prevent ODeX API validation errors.
+ */
+export const stripSpecialChars = (val) =>
+  String(val || "")
+    .replace(/[^A-Za-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 export const alphanumericNoSpacePattern = /^[A-Za-z0-9+./_-]*$/;
 export const lettersOnlyPattern = /^[A-Za-z+./_() -]*$/;
 export const digitsOnlyPattern = /^\d*$/;

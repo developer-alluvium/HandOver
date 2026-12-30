@@ -2,13 +2,19 @@
 import ApiLog from "../models/ApiLog.js";
 import axios from "axios";
 
-const ATTACHMENT_UNSET_FIELDS = {
+const REQUEST_ATTACHMENT_UNSET_FIELDS = {
   "request.body.vgmWbAttList": "",
   "request.body.attachments": "",
   "request.body.attList": "",
-  "response.data.vgmWbAttList": "",
-  "response.data.attachments": "",
-  "response.data.attList": "",
+};
+
+const stripResponseAttachments = (data) => {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const cleaned = { ...data };
+  delete cleaned.vgmWbAttList;
+  delete cleaned.attachments;
+  delete cleaned.attList;
+  return cleaned;
 };
 
 export class ApiLogger {
@@ -60,7 +66,8 @@ export class ApiLogger {
 
     const responseMsg = responseData.response || responseData.message || "";
     if (typeof responseMsg === "string") {
-      const s = responseMsg.toLowerCase();
+      const s = responseMsg.toLowerCase().trim();
+      if (s.startsWith("error")) return false;
       if (s.includes("verified") || s.includes("success")) return true;
     }
 
@@ -144,12 +151,13 @@ export class ApiLogger {
       const shouldDeleteAttachments =
         moduleName === "VGM_SUBMISSION" && ApiLogger.isResponseVerified(response.data);
 
-      // Update log with response (and remove base64 attachments once verified)
+      // Update log with response (and remove base64 attachments once verified).
+      // Keep $set (response) and $unset (request.body.*) on disjoint paths to avoid MongoDB path conflicts.
       const updatePayload = {
         $set: {
           response: {
             statusCode: response.status,
-            data: response.data,
+            data: shouldDeleteAttachments ? stripResponseAttachments(response.data) : response.data,
             headers: response.headers,
             timeTaken,
             timestamp: new Date(),
@@ -158,7 +166,7 @@ export class ApiLogger {
         },
       };
       if (shouldDeleteAttachments) {
-        updatePayload.$unset = ATTACHMENT_UNSET_FIELDS;
+        updatePayload.$unset = REQUEST_ATTACHMENT_UNSET_FIELDS;
       }
 
       await ApiLog.findByIdAndUpdate(currentLogId, updatePayload);

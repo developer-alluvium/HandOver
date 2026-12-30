@@ -46,7 +46,8 @@ import {
   datePattern,
   getFieldLabel,
   getRequiredAttachments as fetchRequiredAttachments,
-  parseValidToDate
+  parseValidToDate,
+  stripSpecialChars
 } from "../../utils/form13Validations";
 import {
   collectEximDocumentsForForm13,
@@ -694,6 +695,9 @@ const Form13 = () => {
         if (!resolvedConsigneeAddr && job.exporter_address) {
           resolvedConsigneeAddr = job.exporter_address;
         }
+        if (resolvedConsigneeAddr) {
+          resolvedConsigneeAddr = stripSpecialChars(resolvedConsigneeAddr).substring(0, 200);
+        }
 
         // 7. Cargo Description: Take first product description limited strictly to 120 characters
         let resolvedCargoDesc = "";
@@ -720,7 +724,7 @@ const Form13 = () => {
         }
 
         if (resolvedCargoDesc) {
-          resolvedCargoDesc = String(resolvedCargoDesc).trim().substring(0, 120);
+          resolvedCargoDesc = stripSpecialChars(resolvedCargoDesc).substring(0, 120);
         }
 
         // 8. POD (Port of Discharge) & FPOD Resolution
@@ -819,7 +823,15 @@ const Form13 = () => {
               }
             }
             const iso = getField(c, "isoCode", "iso", "iso_code") || (cntrSize === "1X40" ? "4510" : "2210");
-            const agentSealNo = getField(c, "sealNo", "customSealNo", "shippingLineSealNo", "sealno");
+            const agentSealNo = getField(c, "sealNo", "sealno", "agentSealNo");
+            const customSealNo = getField(
+              c,
+              "shippingLineSealNo",
+              "customSealNo",
+              "slSealNo",
+              "slSeal",
+              "lineSealNo"
+            ) || agentSealNo;
 
             // VGM Weight: Convert KGS to MTS (if weight > 100, it is in KGS so divide by 1000)
             const rawWt = getField(c, "vgmWtInvoice", "vgmwtinvoice", "vgmWt", "totWt", "grossWeight");
@@ -857,7 +869,7 @@ const Form13 = () => {
               cntnrSize: cntrSize,
               iso: iso || "",
               agentSealNo: agentSealNo || "",
-              customSealNo: agentSealNo || "",
+              customSealNo: customSealNo || "",
               vgmWt: vgmWt ? String(vgmWt) : "",
               vgmViaODeX: "N",
               doNo: "",
@@ -1583,26 +1595,26 @@ const Form13 = () => {
     }
 
     if (isFieldRequired('consigneeAddr', formData)) {
-      checkLength("consigneeAddr", "Consignee Address", formData.consigneeAddr, 200, 1, true);
-      checkPattern("consigneeAddr", "Consignee Address", formData.consigneeAddr, alphanumericPattern, false);
+      checkLength("consigneeAddr", "Consignee Address", stripSpecialChars(formData.consigneeAddr), 200, 1, true);
+      checkPattern("consigneeAddr", "Consignee Address", stripSpecialChars(formData.consigneeAddr), alphanumericPattern, false);
     } else if (formData.consigneeAddr) {
-      checkLength("consigneeAddr", "Consignee Address", formData.consigneeAddr, 200, 0, false);
-      checkPattern("consigneeAddr", "Consignee Address", formData.consigneeAddr, alphanumericPattern, true);
+      checkLength("consigneeAddr", "Consignee Address", stripSpecialChars(formData.consigneeAddr), 200, 0, false);
+      checkPattern("consigneeAddr", "Consignee Address", stripSpecialChars(formData.consigneeAddr), alphanumericPattern, true);
     }
 
-    if (locationSpecificLocs.includes(formData.locId) && !formData.consigneeAddr) {
+    if (locationSpecificLocs.includes(formData.locId) && !stripSpecialChars(formData.consigneeAddr)) {
       errors.consigneeAddr = "Consignee Address is required for this location";
     }
 
     if (isFieldRequired('cargoDesc', formData)) {
-      checkLength("cargoDesc", "Cargo Description", formData.cargoDesc, 250, 1, true);
-      checkPattern("cargoDesc", "Cargo Description", formData.cargoDesc, alphanumericPattern, false);
+      checkLength("cargoDesc", "Cargo Description", stripSpecialChars(formData.cargoDesc), 250, 1, true);
+      checkPattern("cargoDesc", "Cargo Description", stripSpecialChars(formData.cargoDesc), alphanumericPattern, false);
     } else if (formData.cargoDesc) {
-      checkLength("cargoDesc", "Cargo Description", formData.cargoDesc, 250, 0, false);
-      checkPattern("cargoDesc", "Cargo Description", formData.cargoDesc, alphanumericPattern, true);
+      checkLength("cargoDesc", "Cargo Description", stripSpecialChars(formData.cargoDesc), 250, 0, false);
+      checkPattern("cargoDesc", "Cargo Description", stripSpecialChars(formData.cargoDesc), alphanumericPattern, true);
     }
 
-    if (locationSpecificLocs.includes(formData.locId) && !formData.cargoDesc) {
+    if (locationSpecificLocs.includes(formData.locId) && !stripSpecialChars(formData.cargoDesc)) {
       errors.cargoDesc = "Cargo Description is required for this location";
     }
 
@@ -2450,8 +2462,8 @@ const Form13 = () => {
         shipperNm: formData.shipperNm,
         pyrCode: formData.pyrCode,
         consigneeNm: isVisible("consigneeNm") ? formData.consigneeNm : "",
-        consigneeAddr: isVisible("consigneeAddr") ? formData.consigneeAddr : "",
-        cargoDesc: isVisible("cargoDesc") ? formData.cargoDesc : "",
+        consigneeAddr: isVisible("consigneeAddr") ? stripSpecialChars(formData.consigneeAddr) : "",
+        cargoDesc: isVisible("cargoDesc") ? stripSpecialChars(formData.cargoDesc) : "",
         terminalLoginId: isVisible("terminalLoginId") ? formData.terminalLoginId : "",
         isEarlyGateIn: formData.isEarlyGateIn || formData.IsEarlyGateIn || "N",
         shipperCd: formData.shipperCd || "OTHR",

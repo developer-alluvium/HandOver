@@ -310,6 +310,16 @@ router.post("/submit", auditMiddleware("ODEX_Form13"), async (req, res) => {
       delete formData.odexRefNo;
     }
 
+    // Remove integer/ID fields if empty so ODeX never fails deserialization (e.g. bookLinId: "")
+    if (formData.bookLinId === "" || formData.bookLinId === null || formData.bookLinId === undefined) {
+      delete formData.bookLinId;
+    } else if (typeof formData.bookLinId === "string" && /^\d+$/.test(formData.bookLinId.trim())) {
+      formData.bookLinId = Number(formData.bookLinId.trim());
+    }
+    if (formData.reqId === "" || formData.reqId === null || formData.reqId === undefined) {
+      delete formData.reqId;
+    }
+
     // Key normalization for ODeX payload compliance
     if (formData.FFCode !== undefined) {
       formData.ffCode = formData.ffCode || formData.FFCode;
@@ -765,6 +775,45 @@ router.put("/requests/:f13Id", auditMiddleware("ODEX_Form13"), async (req, res) 
     } else {
       delete updateData.odexRefNo;
     }
+
+    // Normalize legacy keys and strip empty integer/draft fields before sending to ODeX
+    if (updateData.FFCode !== undefined) {
+      updateData.ffCode = updateData.ffCode || updateData.FFCode;
+      delete updateData.FFCode;
+    }
+    if (updateData.IECode !== undefined) {
+      updateData.ieCode = updateData.ieCode || updateData.IECode;
+      delete updateData.IECode;
+    }
+    if (updateData.CHACode !== undefined) {
+      updateData.chaCode = updateData.chaCode || updateData.CHACode;
+      delete updateData.CHACode;
+    }
+    if (updateData.Notify_TO !== undefined) {
+      updateData.notifyTo = updateData.notifyTo || updateData.Notify_TO;
+      delete updateData.Notify_TO;
+    }
+    if (updateData.IsEarlyGateIn !== undefined) {
+      updateData.isEarlyGateIn = updateData.isEarlyGateIn || updateData.IsEarlyGateIn;
+      delete updateData.IsEarlyGateIn;
+    }
+    if (updateData.ShipperCity !== undefined) {
+      updateData.shipperCity = updateData.shipperCity || updateData.ShipperCity;
+      delete updateData.ShipperCity;
+    }
+    if (updateData.bookLinId === "" || updateData.bookLinId === null || updateData.bookLinId === undefined) {
+      delete updateData.bookLinId;
+    } else if (typeof updateData.bookLinId === "string" && /^\d+$/.test(updateData.bookLinId.trim())) {
+      updateData.bookLinId = Number(updateData.bookLinId.trim());
+    }
+    if (updateData.reqId === "" || updateData.reqId === null || updateData.reqId === undefined) {
+      delete updateData.reqId;
+    }
+    delete updateData.skipOdex;
+    delete updateData.outsideWindowIssue;
+    delete updateData.form13ApiResponse;
+    delete updateData.containers;
+    delete updateData.attachments;
 
     // Inject correct hashKey from server configuration
     updateData.hashKey = getHashKey();
