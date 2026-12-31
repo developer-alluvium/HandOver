@@ -2,6 +2,7 @@
 import express from "express";
 import Form13 from "../models/Form13.js";
 import axios from "axios";
+import CRC32 from "crc-32";
 import config from "../config.js";
 import { validateShipperDetails } from "../controllers/masterDataController.js";
 import auditMiddleware from "../middleware/auditTrail.js";
@@ -29,13 +30,175 @@ const getCurrentTimestamp = () => {
   return now.toISOString().replace("T", " ").split(".")[0];
 };
 
-// Helper function to get hashkey from config
+// Helper function to get secret key from config
 const getHashKey = () => {
   const hashKey = config.odex.hashKey;
   if (!hashKey) {
     throw new Error("ODeX HASHKEY is not configured for this environment");
   }
   return hashKey;
+};
+
+// v6.1 Section 4: CRC32 decimal (unsigned) for Vessel & POD master
+const computeMasterHashKey = (pyrCode, fromTs) => {
+  const secretKey = getHashKey();
+  const raw = `${pyrCode || ""}${fromTs || ""}${secretKey}`;
+  return String(CRC32.str(raw) >>> 0);
+};
+
+// v6.1 Section 4: CRC32 decimal (unsigned) for saveF13
+const computeSaveF13HashKey = (payload) => {
+  const secretKey = getHashKey();
+  const containers = Array.isArray(payload?.cntrList) ? payload.cntrList : [];
+  let raw = String(payload?.bookNo || "");
+  for (const c of containers) {
+    raw += `${c?.cntnrNo || ""}${c?.vgmWt || ""}${c?.vgmViaODeX || ""}${c?.shipBillInvNo || ""}`;
+  }
+  raw += secretKey;
+  return String(CRC32.str(raw) >>> 0);
+};
+
+const sanitizeConsigneeNm = (val) =>
+  String(val || "")
+    .replace(/[^A-Za-z ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 35);
+
+// Sanitize Form 13 payload strictly to match ODeX v6.1 saveF13 expectations
+const sanitizeForm13ForOdex = (payload) => {
+  if (!payload || typeof payload !== "object") return payload;
+
+  // Normalize legacy uppercase keys to lowercase spec names
+  payload.ffCode = payload.ffCode ?? payload.FFCode ?? "";
+  payload.ieCode = payload.ieCode ?? payload.IECode ?? "";
+  payload.chaCode = payload.chaCode ?? payload.CHACode ?? "";
+  payload.notifyTo = payload.notifyTo ?? payload.Notify_TO ?? "";
+  payload.isEarlyGateIn = payload.isEarlyGateIn ?? payload.IsEarlyGateIn ?? "N";
+  payload.shipperCity = payload.shipperCity ?? payload.ShipperCity ?? "";
+  delete payload.FFCode;
+  delete payload.IECode;
+  delete payload.CHACode;
+  delete payload.Notify_TO;
+  delete payload.IsEarlyGateIn;
+  delete payload.ShipperCity;
+
+  // v6.1 Section 7.1: icdCode (not icdLoadingPort) for rail origin R
+  const resolvedIcd = payload.icdCode ?? payload.icdLoadingPort ?? "";
+  if (payload.origin === "R" || resolvedIcd) {
+    payload.icdCode = String(resolvedIcd).trim();
+  }
+  delete payload.icdLoadingPort;
+
+  // v6.1 Section 7.1: mobileNo digits only
+  if (payload.mobileNo !== undefined && payload.mobileNo !== null) {
+    payload.mobileNo = String(payload.mobileNo).replace(/\D/g, "");
+  }
+
+  // v6.1 Section 7.1: consigneeNm is ALPHA 35
+  if (payload.consigneeNm) {
+    payload.consigneeNm = sanitizeConsigneeNm(payload.consigneeNm);
+  }
+
+  // v6.1 Section 7.1: outsideWindowIssue & outsideDate (include only when true)
+  if (payload.outsideWindowIssue === true || payload.outsideWindowIssue === "true") {
+    payload.outsideWindowIssue = true;
+    if (payload.outsideDate && /^\d{4}-\d{2}-\d{2}$/.test(String(payload.outsideDate).trim())) {
+      payload.outsideDate = String(payload.outsideDate).trim();
+    } else {
+      delete payload.outsideDate;
+    }
+  } else {
+    delete payload.outsideWindowIssue;
+    delete payload.outsideDate;
+  }
+
+  // Remove integer/ID fields if blank so Jackson deserialization never throws
+  if (payload.bookLinId === "" || payload.bookLinId === null || payload.bookLinId === undefined) {
+    delete payload.bookLinId;
+  } else if (typeof payload.bookLinId === "string" && /^\d+$/.test(payload.bookLinId.trim())) {
+    payload.bookLinId = Number(payload.bookLinId.trim());
+  }
+  if (payload.reqId === "" || payload.reqId === null || payload.reqId === undefined) {
+    delete payload.reqId;
+  }
+  if (payload.odexRefNo && typeof payload.odexRefNo === "string" && payload.odexRefNo.trim()) {
+    payload.odexRefNo = payload.odexRefNo.trim();
+  } else {
+    delete payload.odexRefNo;
+  }
+
+  const cargoTp = String(payload.cargoTp || "").toUpperCase();
+  const isReefer = cargoTp.includes("REF");
+  const isOdc = cargoTp.includes("ODC");
+
+  // Clean cntrList: strip empty cntnrReqId (INT), normalize status casing, omit unused default fields
+  if (Array.isArray(payload.cntrList)) {
+    payload.cntrList = payload.cntrList.map((c) => {
+      if (!c || typeof c !== "object") return c;
+      const cleaned = { ...c };
+
+      if (cleaned.cntnrReqId === "" || cleaned.cntnrReqId === null || cleaned.cntnrReqId === undefined) {
+        delete cleaned.cntnrReqId;
+      } else if (typeof cleaned.cntnrReqId === "string" && /^\d+$/.test(cleaned.cntnrReqId.trim())) {
+        cleaned.cntnrReqId = Number(cleaned.cntnrReqId.trim());
+      }
+
+      if (typeof cleaned.status === "string" && cleaned.status.toUpperCase() === "REQUESTED") {
+        cleaned.status = "Requested";
+      }
+
+      // Omit optional blank string fields
+      for (const k of [
+        "doNo", "chaRemarks", "driverLicNo", "spclStow", "spclStowRemark",
+        "commodityName", "shpInstructNo", "hsnCode",
+        "imoNo1", "unNo1", "imoNo2", "unNo2", "imoNo3", "unNo3", "imoNo4", "unNo4",
+      ]) {
+        if (cleaned[k] === "" || cleaned[k] === null || cleaned[k] === undefined) {
+          delete cleaned[k];
+        }
+      }
+
+      // Omit reefer temp/volt defaults when not reefer cargo
+      if (!isReefer) {
+        if (cleaned.temp === "" || cleaned.temp === "0" || cleaned.temp === 0) delete cleaned.temp;
+        if (cleaned.volt === "" || cleaned.volt === "0" || cleaned.volt === 0) delete cleaned.volt;
+      }
+
+      // Omit ODC dimension defaults when not ODC cargo
+      if (!isOdc) {
+        for (const k of ["rightDimensions", "topDimensions", "backDimensions", "leftDimensions", "frontDimensions", "odcUnits"]) {
+          if (cleaned[k] === "" || cleaned[k] === "0" || cleaned[k] === "0.00" || cleaned[k] === 0) {
+            delete cleaned[k];
+          }
+        }
+      }
+
+      // Omit zero numeric optional defaults
+      if (!cleaned.cntnrTareWgt || Number(cleaned.cntnrTareWgt) === 0) delete cleaned.cntnrTareWgt;
+      if (!cleaned.cargoVal || Number(cleaned.cargoVal) === 0) delete cleaned.cargoVal;
+
+      return cleaned;
+    });
+  }
+
+  // Strip attReqId when blank (not in v6.1 attList spec)
+  if (Array.isArray(payload.attList)) {
+    payload.attList = payload.attList.map((a) => {
+      if (!a || typeof a !== "object") return a;
+      const cleaned = { ...a };
+      if (cleaned.attReqId === "" || cleaned.attReqId === null || cleaned.attReqId === undefined) {
+        delete cleaned.attReqId;
+      }
+      return cleaned;
+    });
+  }
+
+  delete payload.skipOdex;
+  delete payload.form13ApiResponse;
+  delete payload.containers;
+  delete payload.attachments;
+  return payload;
 };
 
 // Helper function to call ODeX API with robust error handling
@@ -156,14 +319,16 @@ router.post("/vessel-master", async (req, res) => {
       });
     }
 
-    // Use fromTs from request or default to current timestamp
-    const fromTs = req.body.fromTs || getCurrentTimestamp();
-    const hashKey = getHashKey();
+    // v6.1 Section 5: default full load from 2000-01-01 00:00:00, include listTyp: "Gatepass", CRC32 hashKey
+    const fromTs = req.body.fromTs || "2000-01-01 00:00:00";
+    const listTyp = req.body.listTyp || "Gatepass";
+    const hashKey = computeMasterHashKey(pyrCode, fromTs);
 
     // Prepare request for ODeX API
     const vesselRequest = {
       pyrCode,
       fromTs,
+      listTyp,
       hashKey,
     };
 
@@ -212,8 +377,8 @@ router.post("/pod-master", async (req, res) => {
             error: "pyrCode is required",
           });
         }
-        const fromTs = req.body.fromTs || getCurrentTimestamp();
-        const hashKey = getHashKey();
+        const fromTs = req.body.fromTs || "2000-01-01 00:00:00";
+        const hashKey = computeMasterHashKey(pyrCode, fromTs);
         const podRequest = {
           pyrCode,
           fromTs,
@@ -404,14 +569,13 @@ router.post("/submit", auditMiddleware("ODEX_Form13"), async (req, res) => {
       });
     }
 
-    if (shipperCheck.matchedCd) {
+    if (shipperCheck.matchedCd !== undefined) {
       formData.shipperCd = shipperCheck.matchedCd;
-    } else if (!formData.shipperCd || formData.shipperCd === "") {
-      formData.shipperCd = "OTHR";
     }
 
-    // Always inject correct hashKey from server configuration
-    formData.hashKey = getHashKey();
+    // Sanitize per v6.1 spec and compute CRC32 hashKey
+    sanitizeForm13ForOdex(formData);
+    formData.hashKey = computeSaveF13HashKey(formData);
 
     // Save the EXACT payload as-is
     const form13 = new Form13(formData);
@@ -777,37 +941,36 @@ router.put("/requests/:f13Id", auditMiddleware("ODEX_Form13"), async (req, res) 
     }
 
     // Normalize legacy keys and strip empty integer/draft fields before sending to ODeX
-    if (updateData.FFCode !== undefined) {
-      updateData.ffCode = updateData.ffCode || updateData.FFCode;
-      delete updateData.FFCode;
-    }
-    if (updateData.IECode !== undefined) {
-      updateData.ieCode = updateData.ieCode || updateData.IECode;
-      delete updateData.IECode;
-    }
-    if (updateData.CHACode !== undefined) {
-      updateData.chaCode = updateData.chaCode || updateData.CHACode;
-      delete updateData.CHACode;
-    }
-    if (updateData.Notify_TO !== undefined) {
-      updateData.notifyTo = updateData.notifyTo || updateData.Notify_TO;
-      delete updateData.Notify_TO;
-    }
-    if (updateData.IsEarlyGateIn !== undefined) {
-      updateData.isEarlyGateIn = updateData.isEarlyGateIn || updateData.IsEarlyGateIn;
-      delete updateData.IsEarlyGateIn;
-    }
-    if (updateData.ShipperCity !== undefined) {
-      updateData.shipperCity = updateData.shipperCity || updateData.ShipperCity;
-      delete updateData.ShipperCity;
-    }
+    updateData.ffCode = updateData.ffCode ?? updateData.FFCode ?? "";
+    updateData.ieCode = updateData.ieCode ?? updateData.IECode ?? "";
+    updateData.chaCode = updateData.chaCode ?? updateData.CHACode ?? "";
+    updateData.notifyTo = updateData.notifyTo ?? updateData.Notify_TO ?? "";
+    updateData.isEarlyGateIn = updateData.isEarlyGateIn ?? updateData.IsEarlyGateIn ?? "N";
+    updateData.shipperCity = updateData.shipperCity ?? updateData.ShipperCity ?? "";
+    delete updateData.FFCode;
+    delete updateData.IECode;
+    delete updateData.CHACode;
+    delete updateData.Notify_TO;
+    delete updateData.IsEarlyGateIn;
+    delete updateData.ShipperCity;
+
+    const unsetFields = {
+      FFCode: "",
+      IECode: "",
+      CHACode: "",
+      Notify_TO: "",
+      IsEarlyGateIn: "",
+      ShipperCity: "",
+    };
     if (updateData.bookLinId === "" || updateData.bookLinId === null || updateData.bookLinId === undefined) {
       delete updateData.bookLinId;
+      unsetFields.bookLinId = "";
     } else if (typeof updateData.bookLinId === "string" && /^\d+$/.test(updateData.bookLinId.trim())) {
       updateData.bookLinId = Number(updateData.bookLinId.trim());
     }
     if (updateData.reqId === "" || updateData.reqId === null || updateData.reqId === undefined) {
       delete updateData.reqId;
+      unsetFields.reqId = "";
     }
     delete updateData.skipOdex;
     delete updateData.outsideWindowIssue;
@@ -815,8 +978,27 @@ router.put("/requests/:f13Id", auditMiddleware("ODEX_Form13"), async (req, res) 
     delete updateData.containers;
     delete updateData.attachments;
 
-    // Inject correct hashKey from server configuration
-    updateData.hashKey = getHashKey();
+    // Apply the same shipper master resolution on PUT (e.g. INMUN1 + CT => shipperCd: "")
+    const shipperCheck = await validateShipperDetails(
+      updateData.shipperNm,
+      updateData.shipperCd,
+      updateData.locId || updateData.portCd || updateData.portId || "",
+      updateData.terminalCode || updateData.terminal || ""
+    );
+    if (!shipperCheck.isValid) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 1024,
+        error: "Shipper Name or Shipper Code is invalid. Shipper details should match with the master data value.",
+      });
+    }
+    if (shipperCheck.matchedCd !== undefined) {
+      updateData.shipperCd = shipperCheck.matchedCd;
+    }
+
+    // Sanitize per v6.1 spec and compute CRC32 hashKey
+    sanitizeForm13ForOdex(updateData);
+    updateData.hashKey = computeSaveF13HashKey(updateData);
 
     // Call ODeX API with updated data
     const odexResponse = await callOdexAPI(
@@ -824,15 +1006,18 @@ router.put("/requests/:f13Id", auditMiddleware("ODEX_Form13"), async (req, res) 
       updateData
     );
 
-    // Update the record in database
+    // Update the record in database (and unset removed legacy/empty fields)
     const updatedStatus = odexResponse.odexRefNo ? "SUBMITTED" : "FAILED";
     const updatedRequest = await Form13.findByIdAndUpdate(
       f13Id,
       {
-        ...updateData,
-        status: updatedStatus,
-        form13ApiResponse: odexResponse,
-        odexRefNo: odexResponse.odexRefNo || originalRequest.odexRefNo,
+        $set: {
+          ...updateData,
+          status: updatedStatus,
+          form13ApiResponse: odexResponse,
+          odexRefNo: odexResponse.odexRefNo || originalRequest.odexRefNo,
+        },
+        $unset: unsetFields,
       },
       { new: true }
     );

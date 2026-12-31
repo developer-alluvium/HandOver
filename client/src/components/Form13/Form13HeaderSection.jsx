@@ -101,35 +101,28 @@ const Form13HeaderSection = ({
             const pCd = (item.portCd || "").trim();
             const tCd = (item.terminal || "").trim();
 
-            const label = tCd
-              ? `${sNm} (${sCd}) [Port: ${pCd}, Term: ${tCd}]`
-              : pCd
-                ? `${sNm} (${sCd}) [Port: ${pCd}]`
-                : sCd
-                  ? `${sNm} (${sCd})`
-                  : sNm;
+            const dedupeKey = sCd
+              ? `${sNm.toUpperCase()}__${sCd.toUpperCase()}__${pCd.toUpperCase()}__${tCd.toUpperCase()}`
+              : `${sNm.toUpperCase()}____${pCd.toUpperCase()}`;
 
-            const dedupeKey = label.toUpperCase();
+            const label = sCd
+              ? (tCd
+                  ? `${sNm} (${sCd}) [Port: ${pCd}, Term: ${tCd}]`
+                  : pCd
+                    ? `${sNm} (${sCd}) [Port: ${pCd}]`
+                    : `${sNm} (${sCd})`)
+              : (pCd ? `${sNm} [Port: ${pCd}]` : sNm);
+
             if (!seenLabels.has(dedupeKey)) {
               seenLabels.add(dedupeKey);
               options.push({
                 value: sNm,
                 code: sCd,
                 portCd: pCd,
-                terminal: tCd,
+                terminal: sCd ? tCd : "",
                 label: label
               });
             }
-          }
-
-          const hasOther = options.some(o => (o.code || "").toUpperCase() === "OTHR" || (o.value || "").toUpperCase() === "OTHER SHIPPER");
-          if (!hasOther) {
-            options.push({
-              value: "OTHER SHIPPER",
-              code: "OTHR",
-              portCd: locCode || "",
-              label: "OTHER SHIPPER (OTHR)"
-            });
           }
 
           setShipperOptions(options);
@@ -159,7 +152,33 @@ const Form13HeaderSection = ({
     };
   }, [shipperSearch, formData.locId, formData.terminalCode]);
 
+  // Mundra (INMUN1) rule: always use master name automatically ("Other shpper" by default).
+  // Integrated terminals get "OTHR" (or "RELI" for RELIENCE); unmatched terminals (e.g. CT) get "".
   React.useEffect(() => {
+    const loc = (formData.locId || "").trim().toUpperCase();
+    const term = (formData.terminalCode || "").trim().toUpperCase();
+    if (loc !== "INMUN1") return;
+
+    const MUNDRA_INTEGRATED_TERMINALS = new Set(["ACMTPL", "AICTPL", "AMCT", "AMCT2"]);
+    const currentNm = (formData.shipperNm || "").trim();
+    const isRelience = currentNm.toUpperCase() === "RELIENCE";
+    const targetNm = isRelience ? "RELIENCE" : "Other shpper";
+    const targetCd = MUNDRA_INTEGRATED_TERMINALS.has(term)
+      ? (isRelience ? "RELI" : "OTHR")
+      : "";
+
+    if (formData.shipperNm !== targetNm) {
+      onFormDataChange("header", "shipperNm", targetNm);
+    }
+    if ((formData.shipperCd ?? "") !== targetCd) {
+      onFormDataChange("header", "shipperCd", targetCd);
+    }
+  }, [formData.locId, formData.terminalCode, formData.shipperNm, formData.shipperCd]);
+
+  // Synchronize shipperCd from master options for non-Mundra ports
+  React.useEffect(() => {
+    const loc = (formData.locId || "").trim().toUpperCase();
+    if (loc === "INMUN1") return;
     if (formData.shipperNm) {
       const normNm = formData.shipperNm.trim().toUpperCase();
       const matched = shipperOptions.find(o => (o.value || "").toUpperCase() === normNm);
@@ -168,13 +187,9 @@ const Form13HeaderSection = ({
         if (formData.shipperCd !== targetCd) {
           onFormDataChange("header", "shipperCd", targetCd);
         }
-      } else {
-        if (formData.shipperCd !== "OTHR") {
-          onFormDataChange("header", "shipperCd", "OTHR");
-        }
       }
     }
-  }, [formData.shipperNm, shipperOptions]);
+  }, [formData.locId, formData.shipperNm, shipperOptions]);
 
   // --- DYNAMIC POD / FPOD OPTIONS FROM local master data ---
   // Managed locally via cascadingPods using the pre-loaded master data.

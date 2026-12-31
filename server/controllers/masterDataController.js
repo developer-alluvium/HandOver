@@ -465,26 +465,19 @@ export const getShippers = async (req, res) => {
         // Fetch from MongoDB
         let dbResults = await Shipper.find(query).limit(limit).lean();
 
-        // Fallback 1: If terminal filter was provided but returned 0 results, retry without terminal filter
+        // Fallback 1: If terminal filter was provided but returned 0 results, retry without terminal filter (keep port filter!)
         if ((!dbResults || dbResults.length === 0) && targetTerminal) {
             const portConditions = conditions.filter(c => !c.$or || !c.$or.some(o => o.TERMINAL || o.terminal));
             const fallbackQuery = portConditions.length === 1 ? portConditions[0] : { $and: portConditions };
             dbResults = await Shipper.find(fallbackQuery).limit(limit).lean();
         }
 
-        // Fallback 2: If location filter was provided but returned 0 results, retry with search only
+        // Do NOT drop port filter when a specific port was requested (avoids returning unrelated shippers from other ports)
         if ((!dbResults || dbResults.length === 0) && targetPort) {
-            let fallbackQuery = { STATUS: { $ne: "INACTIVE" } };
-            if (search && search.trim() !== "") {
-                const searchRegex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-                fallbackQuery.$or = [
-                    { SHIPPER_NM: searchRegex },
-                    { shipperNm: searchRegex },
-                    { SHIPPER_CD: searchRegex },
-                    { shipperCd: searchRegex }
-                ];
-            }
-            dbResults = await Shipper.find(fallbackQuery).limit(limit).lean();
+            return res.json({
+                success: true,
+                data: [],
+            });
         }
 
         if (dbResults && dbResults.length > 0) {
@@ -503,191 +496,183 @@ export const getShippers = async (req, res) => {
                 };
             });
 
-            // Deduplicate normalized results by (shipperNm + shipperCd + portCd + terminal)
+            // Deduplicate normalized results (when shipperCd is "", dedupe by shipperNm + portCd)
             const seen = new Set();
             const uniqueNormalized = [];
             for (const item of normalized) {
-                const key = `${item.shipperNm.toUpperCase()}__${item.shipperCd.toUpperCase()}__${item.portCd.toUpperCase()}__${item.terminal.toUpperCase()}`;
+                const key = item.shipperCd
+                    ? `${item.shipperNm.toUpperCase()}__${item.shipperCd.toUpperCase()}__${item.portCd.toUpperCase()}__${item.terminal.toUpperCase()}`
+                    : `${item.shipperNm.toUpperCase()}____${item.portCd.toUpperCase()}`;
                 if (!seen.has(key)) {
                     seen.add(key);
                     uniqueNormalized.push(item);
                 }
             }
 
-            const hasOther = uniqueNormalized.some(s => (s.shipperCd || "").toUpperCase() === "OTHR" || (s.shipperNm || "").toUpperCase() === "OTHER SHIPPER");
-            if (!hasOther) {
-                    uniqueNormalized.push({
-                        shipperCd: "OTHR",
-                        shipperNm: "OTHER SHIPPER",
-                        portCd: targetPort || "",
-                        terminal: targetTerminal || ""
-                    });
-                }
-
             return res.json({
-                    success: true,
-                    data: uniqueNormalized,
-                });
-            }
-
-            // Fallback to local CSV if MongoDB Shipper collection is empty or has no match
-            const shippers = loadShipperMaster();
-            let results = shippers;
-
-            if (search && search.trim() !== "") {
-                const q = search.trim().toLowerCase();
-                results = shippers.filter(s =>
-                    s.shipperNm.toLowerCase().includes(q) ||
-                    s.shipperCd.toLowerCase().includes(q)
-                );
-            }
-
-            // Deduplicate CSV fallback results
-            const seenCsv = new Set();
-            const uniqueResults = [];
-            for (const item of results) {
-                const key = `${(item.shipperNm || "").trim().toUpperCase()}__${(item.shipperCd || "").trim().toUpperCase()}`;
-                if (!seenCsv.has(key)) {
-                    seenCsv.add(key);
-                    uniqueResults.push(item);
-                }
-            }
-
-            const hasOther = uniqueResults.some(s => (s.shipperCd || "").toUpperCase() === "OTHR" || (s.shipperNm || "").toUpperCase() === "OTHER SHIPPER");
-            if (!hasOther) {
-                uniqueResults.push({ shipperCd: "OTHR", shipperNm: "OTHER SHIPPER" });
-            }
-
-            res.json({
                 success: true,
-                data: uniqueResults.slice(0, 50),
-            });
-        } catch (error) {
-            console.error("Get Shippers Error:", error);
-            res.status(500).json({
-                success: false,
-                error: error.message,
+                data: uniqueNormalized,
             });
         }
-    };
 
-    export const validateShipperDetails = async (shipperNm, shipperCd, portCd = "", terminalCode = "") => {
-        const normNm = (shipperNm || "").trim();
-        const normCd = (shipperCd || "").trim();
-        const normPort = (portCd || "").trim();
-        const normTerminal = (terminalCode || "").trim();
+        // Fallback to local CSV if MongoDB Shipper collection is empty or has no match
+        const shippers = loadShipperMaster();
+        let results = shippers;
 
-        if (!normNm) {
-            return {
-                isValid: false,
-                errorCode: 1024,
-                message: "Shipper Name is mandatory and should always be provided."
-            };
+        if (search && search.trim() !== "") {
+            const q = search.trim().toLowerCase();
+            results = shippers.filter(s =>
+                s.shipperNm.toLowerCase().includes(q) ||
+                s.shipperCd.toLowerCase().includes(q)
+            );
         }
 
-        // Always accept OTHR code for shippers not in master
-        if (normCd.toUpperCase() === "OTHR") {
-            return { isValid: true, matchedCd: "OTHR" };
+        // Deduplicate CSV fallback results
+        const seenCsv = new Set();
+        const uniqueResults = [];
+        for (const item of results) {
+            const key = `${(item.shipperNm || "").trim().toUpperCase()}__${(item.shipperCd || "").trim().toUpperCase()}`;
+            if (!seenCsv.has(key)) {
+                seenCsv.add(key);
+                uniqueResults.push(item);
+            }
         }
 
-        const nmRegex = new RegExp(`^${normNm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
-        const cdRegex = normCd ? new RegExp(`^${normCd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") : null;
+        const hasOther = uniqueResults.some(s => (s.shipperCd || "").toUpperCase() === "OTHR" || (s.shipperNm || "").toUpperCase() === "OTHER SHIPPER");
+        if (!hasOther) {
+            uniqueResults.push({ shipperCd: "OTHR", shipperNm: "OTHER SHIPPER" });
+        }
 
-        // Check if MongoDB collection has data
-        const dbCount = await Shipper.countDocuments().catch(() => 0);
+        res.json({
+            success: true,
+            data: uniqueResults.slice(0, 50),
+        });
+    } catch (error) {
+        console.error("Get Shippers Error:", error);
+        res.status(500).json({
+            success: false,
+            error: error.message,
+        });
+    }
+};
 
-        if (dbCount > 0) {
-            const baseConditions = [
+export const validateShipperDetails = async (shipperNm, shipperCd, portCd = "", terminalCode = "") => {
+    const normNm = (shipperNm || "").trim();
+    const normCd = (shipperCd || "").trim();
+    const normPort = (portCd || "").trim();
+    const normTerminal = (terminalCode || "").trim();
+
+    if (!normNm) {
+        return {
+            isValid: false,
+            errorCode: 1024,
+            message: "Shipper Name is mandatory and should always be provided."
+        };
+    }
+
+    // Always accept OTHR code for shippers not in master
+    if (normCd.toUpperCase() === "OTHR") {
+        return { isValid: true, matchedCd: "OTHR" };
+    }
+
+    const nmRegex = new RegExp(`^${normNm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+    const cdRegex = normCd ? new RegExp(`^${normCd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") : null;
+
+    // Check if MongoDB collection has data
+    const dbCount = await Shipper.countDocuments().catch(() => 0);
+
+    if (dbCount > 0) {
+        const baseConditions = [
+            { STATUS: { $ne: "INACTIVE" } },
+            { $or: [{ SHIPPER_NM: nmRegex }, { shipperNm: nmRegex }] }
+        ];
+
+        if (cdRegex) {
+            baseConditions.push({
+                $or: [{ SHIPPER_CD: cdRegex }, { shipperCd: cdRegex }]
+            });
+        }
+
+        if (normPort) {
+            const portRegex = new RegExp(`^${normPort.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+            baseConditions.push({
+                $or: [{ PORT_CD: portRegex }, { portCd: portRegex }, { PORT_CODE: portRegex }]
+            });
+        }
+
+        // 1. Try matching with terminal if terminalCode is provided
+        if (normTerminal) {
+            const termRegex = new RegExp(`^${normTerminal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+            const termConditions = [
+                ...baseConditions,
+                { $or: [{ TERMINAL: termRegex }, { terminal: termRegex }] }
+            ];
+            let matchWithTerminal = await Shipper.findOne({ $and: termConditions }).lean();
+            if (matchWithTerminal) {
+                return { isValid: true, matchedCd: matchWithTerminal.SHIPPER_CD || matchWithTerminal.shipperCd || "" };
+            }
+        }
+
+        // 2. Try matching with port + shipper pair (terminal not specified or not matching in master)
+        let matchWithPort = await Shipper.findOne({ $and: baseConditions }).lean();
+        if (matchWithPort) {
+            // Location and shipper name match in master!
+            // If terminal was provided but terminal is not present/matched in master for this shipper:
+            // Pass shipper Name and code as empty string.
+            const masterTerm = (matchWithPort.TERMINAL || matchWithPort.terminal || "").trim();
+            if (!masterTerm || (normTerminal && masterTerm.toUpperCase() !== normTerminal.toUpperCase())) {
+                return { isValid: true, matchedCd: "" };
+            }
+            return { isValid: true, matchedCd: matchWithPort.SHIPPER_CD || matchWithPort.shipperCd || "" };
+        }
+
+        // 3. Fallback: Check without port condition
+        if (normPort) {
+            const noPortConditions = [
                 { STATUS: { $ne: "INACTIVE" } },
                 { $or: [{ SHIPPER_NM: nmRegex }, { shipperNm: nmRegex }] }
             ];
-
             if (cdRegex) {
-                baseConditions.push({
+                noPortConditions.push({
                     $or: [{ SHIPPER_CD: cdRegex }, { shipperCd: cdRegex }]
                 });
             }
-
-            if (normPort) {
-                const portRegex = new RegExp(`^${normPort.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
-                baseConditions.push({
-                    $or: [{ PORT_CD: portRegex }, { portCd: portRegex }, { PORT_CODE: portRegex }]
-                });
-            }
-
-            // 1. Try matching with terminal if terminalCode is provided
-            if (normTerminal) {
-                const termRegex = new RegExp(`^${normTerminal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
-                const termConditions = [
-                    ...baseConditions,
-                    { $or: [{ TERMINAL: termRegex }, { terminal: termRegex }] }
-                ];
-                let matchWithTerminal = await Shipper.findOne({ $and: termConditions }).lean();
-                if (matchWithTerminal) {
-                    return { isValid: true, matchedCd: matchWithTerminal.SHIPPER_CD || matchWithTerminal.shipperCd || "" };
-                }
-            }
-
-            // 2. Try matching with port + shipper pair (terminal not specified or not matching in master)
-            let matchWithPort = await Shipper.findOne({ $and: baseConditions }).lean();
-            if (matchWithPort) {
-                // Location and shipper name match in master!
-                // If terminal was provided but terminal is not present/matched in master for this shipper:
-                // Pass shipper Name and code as empty string.
-                const masterTerm = (matchWithPort.TERMINAL || matchWithPort.terminal || "").trim();
-                if (!masterTerm || (normTerminal && masterTerm.toUpperCase() !== normTerminal.toUpperCase())) {
-                    return { isValid: true, matchedCd: "" };
-                }
-                return { isValid: true, matchedCd: matchWithPort.SHIPPER_CD || matchWithPort.shipperCd || "" };
-            }
-
-            // 3. Fallback: Check without port condition
-            if (normPort) {
-                const noPortConditions = [
-                    { STATUS: { $ne: "INACTIVE" } },
-                    { $or: [{ SHIPPER_NM: nmRegex }, { shipperNm: nmRegex }] }
-                ];
-                if (cdRegex) {
-                    noPortConditions.push({
-                        $or: [{ SHIPPER_CD: cdRegex }, { shipperCd: cdRegex }]
-                    });
-                }
-                let matchNoPort = await Shipper.findOne({ $and: noPortConditions }).lean();
-                if (matchNoPort) {
-                    return { isValid: true, matchedCd: "" };
-                }
-            }
-
-            // 4. Shipper not in master at all -> fallback to OTHR
-            return { isValid: true, matchedCd: "OTHR" };
-        }
-
-        // CSV Fallback if MongoDB collection is not seeded yet
-        const shippers = loadShipperMaster();
-        if (!shippers || shippers.length === 0) {
-            return { isValid: true, matchedCd: "OTHR" };
-        }
-
-        const normNmUpper = normNm.toUpperCase();
-        const normCdUpper = normCd.toUpperCase();
-
-        const csvMatch = shippers.find(s => {
-            const cdMatch = !normCdUpper || s.shipperCd.trim().toUpperCase() === normCdUpper;
-            const nmMatch = s.shipperNm.trim().toUpperCase() === normNmUpper;
-            return cdMatch && nmMatch;
-        });
-
-        if (csvMatch) {
-            const csvTerm = (csvMatch.terminal || csvMatch.TERMINAL || "").trim();
-            if (normTerminal && (!csvTerm || csvTerm.toUpperCase() !== normTerminal.toUpperCase())) {
+            let matchNoPort = await Shipper.findOne({ $and: noPortConditions }).lean();
+            if (matchNoPort) {
                 return { isValid: true, matchedCd: "" };
             }
-            return { isValid: true, matchedCd: csvMatch.shipperCd || "" };
         }
 
-        // If no match in CSV, fallback to OTHR
+        // 4. Shipper not in master at all -> fallback to OTHR
         return { isValid: true, matchedCd: "OTHR" };
-    };
+    }
+
+    // CSV Fallback if MongoDB collection is not seeded yet
+    const shippers = loadShipperMaster();
+    if (!shippers || shippers.length === 0) {
+        return { isValid: true, matchedCd: "OTHR" };
+    }
+
+    const normNmUpper = normNm.toUpperCase();
+    const normCdUpper = normCd.toUpperCase();
+
+    const csvMatch = shippers.find(s => {
+        const cdMatch = !normCdUpper || s.shipperCd.trim().toUpperCase() === normCdUpper;
+        const nmMatch = s.shipperNm.trim().toUpperCase() === normNmUpper;
+        return cdMatch && nmMatch;
+    });
+
+    if (csvMatch) {
+        const csvTerm = (csvMatch.terminal || csvMatch.TERMINAL || "").trim();
+        if (normTerminal && (!csvTerm || csvTerm.toUpperCase() !== normTerminal.toUpperCase())) {
+            return { isValid: true, matchedCd: "" };
+        }
+        return { isValid: true, matchedCd: csvMatch.shipperCd || "" };
+    }
+
+    // If no match in CSV, fallback to OTHR
+    return { isValid: true, matchedCd: "OTHR" };
+};
 
 
 

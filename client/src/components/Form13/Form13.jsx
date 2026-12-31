@@ -129,6 +129,7 @@ const Form13 = () => {
     CHACode: "",
     Notify_TO: "",
     stuffTp: "",
+    icdCode: "",
     icdLoadingPort: "",
     voyageNo: "",
     haulageTp: "",
@@ -137,6 +138,7 @@ const Form13 = () => {
     placeOfDel: "",
     contactPerson: "",
     outsideWindowIssue: false,
+    outsideDate: "",
 
     // Container Section (cntrList in API)
     containers: [
@@ -2461,18 +2463,29 @@ const Form13 = () => {
         issueTo: isVisible("issueTo") ? formData.issueTo : "",
         shipperNm: formData.shipperNm,
         pyrCode: formData.pyrCode,
-        consigneeNm: isVisible("consigneeNm") ? formData.consigneeNm : "",
+        consigneeNm: isVisible("consigneeNm")
+          ? String(formData.consigneeNm || "").replace(/[^A-Za-z ]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 35)
+          : "",
         consigneeAddr: isVisible("consigneeAddr") ? stripSpecialChars(formData.consigneeAddr) : "",
         cargoDesc: isVisible("cargoDesc") ? stripSpecialChars(formData.cargoDesc) : "",
         terminalLoginId: isVisible("terminalLoginId") ? formData.terminalLoginId : "",
         isEarlyGateIn: formData.isEarlyGateIn || formData.IsEarlyGateIn || "N",
-        shipperCd: formData.shipperCd || "OTHR",
+        shipperCd: formData.shipperCd ?? "",
         shipperCity: isVisible("ShipperCity") ? (formData.shipperCity || formData.ShipperCity || "") : "",
         ffCode: isVisible("FFCode") ? (formData.ffCode || formData.FFCode || "") : "",
         ieCode: isVisible("IECode") ? (formData.ieCode || formData.IECode || "") : "",
         notifyTo: formData.notifyTo || formData.Notify_TO || "",
         chaCode: isVisible("CHACode") ? (formData.chaCode || formData.CHACode || "") : "",
         cfsCode: isVisible("cfsCode") ? formData.cfsCode : "",
+        ...(formData.origin === "R" || formData.icdCode || formData.icdLoadingPort
+          ? { icdCode: formData.icdCode || formData.icdLoadingPort || "" }
+          : {}),
+        ...(formData.outsideWindowIssue === true
+          ? {
+              outsideWindowIssue: true,
+              ...(formData.outsideDate ? { outsideDate: formData.outsideDate } : {}),
+            }
+          : {}),
         emailId: formData.emailId || formData.email_Id || "",
         bookCopyBlNo: isVisible("bookCopyBlNo") ? formData.bookCopyBlNo : "",
         cntrList: mergeContainers(formData.containers).map((container) => {
@@ -2518,7 +2531,10 @@ const Form13 = () => {
             leftDimensions: container.leftDimensions,
             frontDimensions: container.frontDimensions,
             odcUnits: container.odcUnits,
-            status: container.status,
+            status:
+              typeof container.status === "string" && container.status.toUpperCase() === "REQUESTED"
+                ? "Requested"
+                : container.status,
             spclStow: container.spclStow,
             spclStowRemark: container.spclStowRemark,
             cntnrTareWgt: Number(container.cntnrTareWgt || 0),
